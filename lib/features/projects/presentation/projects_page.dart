@@ -11,15 +11,17 @@ import '../../../core/widgets/app_nav_bar.dart';
 import '../../../core/widgets/cached_data_banner.dart';
 import '../../../core/widgets/scale_button.dart';
 import '../../../core/widgets/state_views.dart';
-import '../../../core/widgets/status_tag.dart';
 import '../models/project.dart';
-import 'project_map_thumbnail.dart';
 import 'project_overview_page.dart';
 
 // ---------------- PROJECTS SCREEN ----------------
 
 class ProjectsPage extends StatefulWidget {
-  const ProjectsPage({super.key});
+  const ProjectsPage({super.key, this.asTab = false});
+
+  /// Shown as the home screen's Services tab, under its floating bar: no
+  /// back button, and the list leaves room at the bottom for the bar.
+  final bool asTab;
 
   @override
   State<ProjectsPage> createState() => _ProjectsPageState();
@@ -103,6 +105,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                 SizedBox(height: MediaQuery.of(context).padding.top + 8),
                 AppNavBar(
                   title: 'Projects',
+                  showBack: !widget.asTab,
                   breadcrumb: 'Q-PRO · ${projects.length} PROJECTS',
                   trailing: ScaleButton(
                     onTap: isLoading ? null : fetchProjects,
@@ -165,12 +168,19 @@ class _ProjectsPageState extends State<ProjectsPage> {
       onRefresh: fetchProjects,
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(AppSpacing.lg),
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.lg,
+          widget.asTab
+              ? AppSizes.floatingBarClearance +
+                    MediaQuery.of(context).padding.bottom
+              : AppSpacing.lg,
+        ),
         itemCount: projects.length,
-        separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.lg),
+        separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.md),
         itemBuilder: (context, index) => _ProjectCard(
           project: projects[index],
-          index: index,
           onTap: () => openProject(projects[index]),
         ),
       ),
@@ -180,115 +190,87 @@ class _ProjectsPageState extends State<ProjectsPage> {
 
 // ---------------- PROJECT CARD ----------------
 
+/// One project as a plain white card: name, then code and site, then the
+/// status as a dot and a word (green while active, red once it isn't). Everything else lives on
+/// the project's overview.
 class _ProjectCard extends StatelessWidget {
-  const _ProjectCard({
-    required this.project,
-    required this.index,
-    required this.onTap,
-  });
+  const _ProjectCard({required this.project, required this.onTap});
 
   final Project project;
-  final int index;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final pathLine = project.projectCode.isNotEmpty
+    final code = project.projectCode.isNotEmpty
         ? project.projectCode
         : project.name;
-
-    final footerParts = [
-      if (project.projectManager.isNotEmpty) project.projectManager,
-      if (project.startDate.isNotEmpty) project.startDate,
-      if (project.endDate.isNotEmpty) '→ ${project.endDate}',
-    ];
-    final footerText = footerParts.isEmpty
-        ? project.status
-        : footerParts.join(' · ');
+    final details = [code, ?project.location].join('  ·  ');
+    final tone = project.isActive ? AppColors.green : AppColors.red;
 
     return AppCard(
       onTap: onTap,
-      padding: const EdgeInsets.all(AppSpacing.lg),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.md + 2,
+        AppSpacing.md,
+        AppSpacing.md + 2,
+      ),
+      semanticLabel: '${project.projectName}, ${project.status}, $details',
+      child: Row(
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Text(
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
                   project.projectName,
-                  style: context.text.titleSmall!.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: context.colors.text,
-                  ),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              StatusTag(
-                label: project.status.toUpperCase(),
-                type: project.isActive ? TagType.green : TagType.red,
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Row(
-            children: [
-              Icon(
-                Icons.location_on_outlined,
-                color: context.colors.slate,
-                size: 13,
-              ),
-              const SizedBox(width: AppSpacing.xs),
-              Expanded(
-                child: Text(
-                  pathLine,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: context.text.bodySmall!.copyWith(
-                    color: context.colors.muted,
+                  style: context.text.titleSmall!.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: context.colors.text,
+                    height: 1.25,
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          ProjectMapThumbnail(
-            index: index,
-            heroTag: project.projectCode.isEmpty
-                ? null
-                : 'project-map-${project.projectCode}',
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(
-                  footerText,
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  details,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: context.mono.labelLarge!.copyWith(
                     color: context.colors.muted,
-                    fontWeight: FontWeight.w400,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: context.colors.light,
-                  shape: BoxShape.circle,
+                const SizedBox(height: AppSpacing.sm),
+                Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: tone,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.xs + 2),
+                    Text(
+                      project.status,
+                      style: context.text.labelLarge!.copyWith(
+                        color: tone,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ),
-                child: Icon(
-                  Icons.chevron_right,
-                  size: 14,
-                  color: context.colors.ink,
-                ),
-              ),
-            ],
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Icon(
+            Icons.chevron_right_rounded,
+            size: 22,
+            color: context.colors.slate,
           ),
         ],
       ),

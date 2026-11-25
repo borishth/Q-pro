@@ -12,7 +12,11 @@ import '../../forms/presentation/form_fill_page.dart';
 // ---------------- DRAFTS / SYNC STATUS SCREEN ----------------
 
 class DraftsPage extends StatefulWidget {
-  const DraftsPage({super.key});
+  const DraftsPage({super.key, this.asTab = false});
+
+  /// Shown as the home screen's Drafts tab, under its floating bar: no
+  /// back button, and the list leaves room at the bottom for the bar.
+  final bool asTab;
 
   @override
   State<DraftsPage> createState() => _DraftsPageState();
@@ -273,6 +277,7 @@ class _DraftsPageState extends State<DraftsPage> {
 
     return Scaffold(
       appBar: AppBar(
+        automaticallyImplyLeading: !widget.asTab,
         title: const Text('Drafts'),
         actions: [
           if (hasSynced)
@@ -303,7 +308,15 @@ class _DraftsPageState extends State<DraftsPage> {
                     'until they sync.',
               )
             : ListView.builder(
-                padding: const EdgeInsets.all(AppSpacing.lg),
+                padding: EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  AppSpacing.lg,
+                  AppSpacing.lg,
+                  widget.asTab
+                      ? AppSizes.floatingBarClearance +
+                            MediaQuery.of(context).padding.bottom
+                      : AppSpacing.lg,
+                ),
                 itemCount: drafts.length,
                 itemBuilder: (context, index) => buildDraftTile(drafts[index]),
               ),

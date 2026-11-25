@@ -17,6 +17,7 @@ class AppNavBar extends StatelessWidget {
     this.onBack,
     this.trailing,
     this.backgroundColor,
+    this.showBack = true,
   });
 
   final String title;
@@ -24,6 +25,10 @@ class AppNavBar extends StatelessWidget {
   final VoidCallback? onBack;
   final Widget? trailing;
   final Color? backgroundColor;
+
+  /// False on a screen that is a tab of the home screen's bottom bar:
+  /// there is nothing behind it to go back to.
+  final bool showBack;
 
   @override
   Widget build(BuildContext context) {
@@ -37,23 +42,25 @@ class AppNavBar extends StatelessWidget {
       ),
       child: Row(
         children: [
-          ScaleButton(
-            onTap: onBack ?? () => Navigator.of(context).pop(),
-            child: Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: AppColors.white.withValues(alpha: 0.12),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.chevron_left_rounded,
-                color: AppColors.white,
-                size: 22,
+          if (showBack) ...[
+            ScaleButton(
+              onTap: onBack ?? () => Navigator.of(context).pop(),
+              child: Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: AppColors.white.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.chevron_left_rounded,
+                  color: AppColors.white,
+                  size: 22,
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: AppSpacing.md),
+            const SizedBox(width: AppSpacing.md),
+          ],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

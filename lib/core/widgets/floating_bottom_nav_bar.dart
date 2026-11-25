@@ -45,13 +45,19 @@ class FloatingBottomNavBar extends StatelessWidget {
     this.showLabels = false,
   });
 
-  /// Calendar, Home, Drafts. (Analytics is a section of the home screen,
-  /// reached from the side menu, so it has no tab.)
+  /// Calendar, Services (the project list), Home, Drafts. (Analytics is a
+  /// section of the home screen, reached from the side menu, so it has no
+  /// tab.)
   static const dashboardNavItems = [
     FloatingNavItem(
       icon: Icons.calendar_month_outlined,
       activeIcon: Icons.calendar_month_rounded,
       label: 'Calendar',
+    ),
+    FloatingNavItem(
+      icon: Icons.apartment_outlined,
+      activeIcon: Icons.apartment_rounded,
+      label: 'Services',
     ),
     FloatingNavItem(
       icon: Icons.home_outlined,

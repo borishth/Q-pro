@@ -15,6 +15,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/floating_bottom_nav_bar.dart';
 import '../../../core/widgets/scale_button.dart';
 import '../../auth/models/me.dart';
+import '../../calendar/presentation/calendar_page.dart';
 import '../../drafts/presentation/drafts_page.dart';
 import '../../inbox/presentation/inbox_page.dart';
 import '../../notifications/notification_center.dart';
@@ -127,67 +128,103 @@ class _DashboardPageState extends State<DashboardPage>
   String get _formattedTime => DateFormat('h:mm a').format(_now);
   String get _formattedFullDate => DateFormat('EEEE, d MMMM yyyy').format(_now);
 
-  void _handleNavTap(int index) {
-    switch (index) {
-      case 0:
-        _comingSoon('Calendar');
-        break;
-      case 1:
-        // Already home.
-        break;
-      case 2:
-        Navigator.of(context)
-            .push(MaterialPageRoute(builder: (_) => const DraftsPage()));
-        break;
-    }
+  /// The floating bar's tabs, in bar order. Each is a whole screen shown
+  /// in place under the bar; anything opened from one is pushed over this
+  /// route, so the bar is only ever on these four.
+  static const _calendarTab = 0;
+  static const _servicesTab = 1;
+  static const _homeTab = 2;
+  static const _draftsTab = 3;
+
+  int _tab = _homeTab;
+
+  /// Tabs opened at least once. A tab is built on its first visit and then
+  /// kept (with its scroll position and loaded data), so opening the app
+  /// doesn't fetch the project list before anyone asks for it.
+  final Set<int> _visitedTabs = {_homeTab};
+
+  void _selectTab(int index) {
+    if (index == _tab) return;
+    setState(() {
+      _tab = index;
+      _visitedTabs.add(index);
+    });
+    // Back on home: something done on another tab (submitting from a
+    // project, say) may have changed the bell count.
+    if (index == _homeTab) NotificationCenter.instance.refresh();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      key: _scaffoldKey,
-      extendBody: true,
-      backgroundColor: context.colors.background,
-      // Profile menu: Material's drawer (slide, scrim, drag and back are
-      // all handled by the Scaffold). Opened by the ☰ or a swipe from the
-      // left edge.
-      drawer: ProfileDrawer(me: me, username: widget.username),
-      drawerScrimColor: context.colors.navy.withValues(alpha: 0.42),
-      drawerEdgeDragWidth: 28,
-      body: Stack(
-        children: [
-          RefreshIndicator(
-            onRefresh: () => Future.wait([
-              loadMe(),
-              PlaceService.instance.refresh(force: true),
-            ]),
-            color: context.colors.ink,
-            backgroundColor: context.colors.card,
-            child: SingleChildScrollView(
-              controller: _scrollController,
-              physics: const AlwaysScrollableScrollPhysics(),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _buildHeroHeader(context),
-                  _buildQuickActionGrid(context),
-                  SizedBox(
-                    height:
-                        AppSizes.floatingBarClearance +
-                        MediaQuery.of(context).padding.bottom,
-                  ),
-                ],
-              ),
+    // System Back on another tab returns to Home rather than leaving the app.
+    return PopScope(
+      canPop: _tab == _homeTab,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _selectTab(_homeTab);
+      },
+      child: Scaffold(
+        key: _scaffoldKey,
+        extendBody: true,
+        backgroundColor: context.colors.background,
+        // Profile menu: Material's drawer (slide, scrim, drag and back are
+        // all handled by the Scaffold). Opened by the ☰ or a swipe from the
+        // left edge — on the Home tab only, where the ☰ is.
+        drawer: ProfileDrawer(me: me, username: widget.username),
+        drawerScrimColor: context.colors.navy.withValues(alpha: 0.42),
+        drawerEdgeDragWidth: 28,
+        drawerEnableOpenDragGesture: _tab == _homeTab,
+        body: IndexedStack(
+          index: _tab,
+          children: [
+            _lazyTab(_calendarTab, () => const CalendarPage(asTab: true)),
+            _lazyTab(_servicesTab, () => const ProjectsPage(asTab: true)),
+            _buildHomeTab(context),
+            _lazyTab(_draftsTab, () => const DraftsPage(asTab: true)),
+          ],
+        ),
+        bottomNavigationBar: FloatingBottomNavBar(
+          currentIndex: _tab,
+          onTap: _selectTab,
+          badges: {_draftsTab: OutboxSync.instance.pendingCount},
+        ),
+      ),
+    );
+  }
+
+  /// [build]s the tab at [index] once it has been visited; an empty box
+  /// before that.
+  Widget _lazyTab(int index, Widget Function() build) =>
+      _visitedTabs.contains(index) ? build() : const SizedBox.shrink();
+
+  Widget _buildHomeTab(BuildContext context) {
+    return Stack(
+      children: [
+        RefreshIndicator(
+          onRefresh: () => Future.wait([
+            loadMe(),
+            PlaceService.instance.refresh(force: true),
+          ]),
+          color: context.colors.ink,
+          backgroundColor: context.colors.card,
+          child: SingleChildScrollView(
+            controller: _scrollController,
+            physics: const AlwaysScrollableScrollPhysics(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildHeroHeader(context),
+                _buildQuickActionGrid(context),
+                SizedBox(
+                  height:
+                      AppSizes.floatingBarClearance +
+                      MediaQuery.of(context).padding.bottom,
+                ),
+              ],
             ),
           ),
-          _buildStickyMiniHeader(context),
-        ],
-      ),
-      bottomNavigationBar: FloatingBottomNavBar(
-        currentIndex: 1,
-        onTap: _handleNavTap,
-        badges: {2: OutboxSync.instance.pendingCount},
-      ),
+        ),
+        _buildStickyMiniHeader(context),
+      ],
     );
   }
 
@@ -628,9 +665,8 @@ class _DashboardPageState extends State<DashboardPage>
         icon: Icons.folder_outlined,
         color: AppColors.info,
         gradient: AppColors.gradientBlue,
-        onTap: () =>
-            Navigator.of(context)
-                .push(MaterialPageRoute(builder: (_) => const ProjectsPage())),
+        // Same screen as the bar's Services tab, so it switches to it.
+        onTap: () => _selectTab(_servicesTab),
       ),
       _QuickActionData(
         title: 'Inbox',
