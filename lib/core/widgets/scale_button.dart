@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A wrapper widget that adds a smooth scale-down tap animation.
 class ScaleButton extends StatefulWidget {

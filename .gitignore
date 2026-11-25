@@ -53,3 +53,6 @@ app.*.map.json
 # there is no setup step any more. This rule only keeps a stray .bin out.
 /assets/models/*.bin
 node_modules/
+
+# Gradle build output
+/android/build/

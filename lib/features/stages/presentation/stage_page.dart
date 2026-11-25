@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
 import 'package:q_pro/core/widgets/skeleton.dart';
 import 'package:q_pro/core/theme/app_theme.dart';

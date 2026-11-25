@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// ConstructionHub's page transition: a gentle 5% slide up from the bottom
 /// combined with a fade-in. Registered through [PageTransitionsTheme] so every

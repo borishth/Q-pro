@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Every colour that changes between light and dark mode, registered on
 /// both [ThemeData]s as a theme extension. Widgets read it with
