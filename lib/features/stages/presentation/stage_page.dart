@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:q_pro/core/widgets/skeleton.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../../../core/network/app_errors.dart';
 import '../../../core/network/session.dart';
@@ -20,7 +21,7 @@ import 'stage_folder_card.dart';
 
 /// The accent color every "this is a form, not a folder" element uses
 /// across the app — matches the Dashboard's Forms quick-action tile.
-const _formAccent = Color(0xFF7C3AED);
+const _formAccent = AppColors.formAccent;
 
 /// One stage's own content (forms, if [canAccessOwnContent]) *and* its
 /// sub-phases (if any) on the same screen — tapping a sub-phase recurses
@@ -33,6 +34,10 @@ class StagePage extends StatefulWidget {
   final String stageName;
   final List<StageNode> children;
 
+  /// The project this stage belongs to. Passed on to the fill screen so the
+  /// project's question sets are offered.
+  final String projectId;
+
   /// False for a `contextOnly` organisational node with no view permission
   /// of its own — still drillable for its reachable descendants' sake, but
   /// its own forms are skipped rather than fetched (which would just 403).
@@ -42,6 +47,7 @@ class StagePage extends StatefulWidget {
     super.key,
     required this.stageId,
     required this.stageName,
+    required this.projectId,
     this.children = const [],
     this.canAccessOwnContent = true,
   });
@@ -74,9 +80,7 @@ class _StagePageState extends State<StagePage> {
 
     try {
       final loaded = await infrive.getStage(widget.stageId);
-
       if (!mounted) return;
-
       setState(() {
         stage = loaded;
         isShowingCachedData = false;
@@ -89,8 +93,9 @@ class _StagePageState extends State<StagePage> {
         return;
       }
 
-      final cached =
-          error is NetworkException ? await infrive.cachedStage(widget.stageId) : null;
+      final cached = error is NetworkException
+          ? await infrive.cachedStage(widget.stageId)
+          : null;
       if (!mounted) return;
       if (cached != null) {
         setState(() {
@@ -115,6 +120,7 @@ class _StagePageState extends State<StagePage> {
         builder: (_) => StagePage(
           stageId: node.id,
           stageName: node.name,
+          projectId: widget.projectId,
           children: node.children,
           canAccessOwnContent: node.isReachable,
         ),
@@ -138,6 +144,7 @@ class _StagePageState extends State<StagePage> {
           formId: form.id,
           stageId: widget.stageId,
           formTitle: form.title,
+          projectId: widget.projectId,
         ),
       ),
     );
@@ -156,17 +163,16 @@ class _StagePageState extends State<StagePage> {
   }
 
   Widget _sectionLabel(String text) => Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: Text(
-          text,
-          style: GoogleFonts.sora(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: AppColors.muted,
-            letterSpacing: 1.0,
-          ),
-        ),
-      );
+    padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+    child: Text(
+      text,
+      style: context.text.labelLarge!.copyWith(
+        fontWeight: FontWeight.w700,
+        color: context.colors.muted,
+        letterSpacing: 1.0,
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -180,11 +186,11 @@ class _StagePageState extends State<StagePage> {
         : const [];
 
     return Scaffold(
-      backgroundColor: AppColors.light,
+      backgroundColor: context.colors.light,
       body: Column(
         children: [
           Container(
-            color: AppColors.navy,
+            color: context.colors.navy,
             child: Column(
               children: [
                 SizedBox(height: MediaQuery.of(context).padding.top + 8),
@@ -198,7 +204,7 @@ class _StagePageState extends State<StagePage> {
                             width: 36,
                             height: 36,
                             decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.12),
+                              color: AppColors.white.withValues(alpha: 0.12),
                               shape: BoxShape.circle,
                             ),
                             child: const Icon(
@@ -213,98 +219,129 @@ class _StagePageState extends State<StagePage> {
               ],
             ),
           ),
-          if (isShowingCachedData) cachedDataBanner(),
+          if (isShowingCachedData) cachedDataBanner(context),
           Expanded(
-            child: isLoading
-                ? const Center(child: CircularProgressIndicator(color: AppColors.navy))
-                : errorMessage != null
-                    ? ErrorStateView(
-                        message: errorMessage!,
-                        onRetry: fetchStage,
-                      )
-                    : RefreshIndicator(
-                        color: AppColors.navy,
-                        backgroundColor: AppColors.white,
-                        onRefresh: widget.canAccessOwnContent ? fetchStage : () async {},
-                        child: ListView(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          padding: const EdgeInsets.all(16),
-                          children: [
-                            if (!widget.canAccessOwnContent)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 16),
-                                child: Text(
-                                  "You don't have direct access to this stage — showing its sub-phases.",
-                                  style: GoogleFonts.sora(fontSize: 12, color: AppColors.muted),
+            child: AnimatedSwitcher(
+              duration: AppMotion.medium,
+              switchInCurve: AppMotion.curve,
+              switchOutCurve: AppMotion.curve,
+              child: isLoading
+                  ? const SkeletonList(semanticLabel: 'Loading forms')
+                  : errorMessage != null
+                  ? ErrorStateView(message: errorMessage!, onRetry: fetchStage)
+                  : RefreshIndicator(
+                      color: context.colors.ink,
+                      backgroundColor: context.colors.card,
+                      onRefresh: widget.canAccessOwnContent
+                          ? fetchStage
+                          : () async {},
+                      child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.all(AppSpacing.lg),
+                        children: [
+                          if (!widget.canAccessOwnContent)
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                bottom: AppSpacing.lg,
+                              ),
+                              child: Text(
+                                "You don't have direct access to this stage — showing its sub-phases.",
+                                style: context.text.bodySmall!.copyWith(
+                                  color: context.colors.muted,
                                 ),
                               ),
-                            if (widget.canAccessOwnContent) ...[
-                              if (submissionPerm != null &&
-                                  submissionPerm.can('view') &&
-                                  (current?.submissionCounts.isNotEmpty ?? false))
-                                Container(
-                                  margin: const EdgeInsets.only(bottom: 20),
-                                  padding: const EdgeInsets.all(16),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.white,
-                                    borderRadius: BorderRadius.circular(16),
-                                    border: Border.all(color: AppColors.border),
+                            ),
+                          if (widget.canAccessOwnContent) ...[
+                            if (submissionPerm != null &&
+                                submissionPerm.can('view') &&
+                                (current?.submissionCounts.isNotEmpty ?? false))
+                              Container(
+                                margin: const EdgeInsets.only(
+                                  bottom: AppSpacing.lg,
+                                ),
+                                padding: const EdgeInsets.all(AppSpacing.lg),
+                                decoration: BoxDecoration(
+                                  color: context.colors.card,
+                                  borderRadius: BorderRadius.circular(
+                                    AppRadius.lg,
                                   ),
-                                  child: Wrap(
-                                    spacing: 10,
-                                    runSpacing: 8,
-                                    children: [
-                                      for (final entry in current!.submissionCounts.entries)
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 10, vertical: 5),
-                                          decoration: BoxDecoration(
-                                            color: AppColors.light,
-                                            borderRadius: BorderRadius.circular(20),
-                                          ),
-                                          child: Text(
-                                            '${entry.key}: ${entry.value}',
-                                            style: GoogleFonts.sora(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w600,
-                                              color: AppColors.text,
-                                            ),
-                                          ),
-                                        ),
-                                    ],
+                                  border: Border.all(
+                                    color: context.colors.border,
                                   ),
                                 ),
-                              _sectionLabel('FORMS (${activeForms.length})'),
-                              if (!canViewForms)
-                                Text(
-                                  'You do not have access to forms on this stage.',
-                                  style: GoogleFonts.sora(fontSize: 13, color: AppColors.muted),
-                                )
-                              else if (activeForms.isEmpty)
-                                Text(
-                                  'No active forms on this stage.',
-                                  style: GoogleFonts.sora(fontSize: 13, color: AppColors.muted),
-                                )
-                              else
-                                for (final form in activeForms)
-                                  _FormCard(
-                                    form: form,
-                                    canFill: submissionPerm?.can('create') ?? false,
-                                    canViewHistory: canViewHistory,
-                                    onStart: () => openForm(
-                                        form, submissionPerm?.can('create') ?? false),
-                                    onHistory: () => openFormHistory(form),
+                                child: Wrap(
+                                  spacing: 10,
+                                  runSpacing: 8,
+                                  children: [
+                                    for (final entry
+                                        in current!.submissionCounts.entries)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: AppSpacing.sm,
+                                          vertical: AppSpacing.xs,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: context.colors.light,
+                                          borderRadius: BorderRadius.circular(
+                                            AppRadius.lg,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          '${entry.key}: ${entry.value}',
+                                          style: context.text.labelLarge!
+                                              .copyWith(
+                                                fontWeight: FontWeight.w600,
+                                                color: context.colors.text,
+                                              ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            _sectionLabel('FORMS (${activeForms.length})'),
+                            if (!canViewForms)
+                              Text(
+                                'You do not have access to forms on this stage.',
+                                style: context.text.bodyMedium!.copyWith(
+                                  color: context.colors.muted,
+                                ),
+                              )
+                            else if (activeForms.isEmpty)
+                              Text(
+                                'No active forms on this stage.',
+                                style: context.text.bodyMedium!.copyWith(
+                                  color: context.colors.muted,
+                                ),
+                              )
+                            else
+                              for (final form in activeForms)
+                                _FormCard(
+                                  form: form,
+                                  canFill:
+                                      submissionPerm?.can('create') ?? false,
+                                  canViewHistory: canViewHistory,
+                                  onStart: () => openForm(
+                                    form,
+                                    submissionPerm?.can('create') ?? false,
                                   ),
-                            ],
-                            if (widget.children.isNotEmpty) ...[
-                              const SizedBox(height: 12),
-                              _sectionLabel('SUB-PHASES (${widget.children.length})'),
-                              for (final node in widget.children)
-                                StageFolderCard(node: node, onTap: () => openSubStage(node)),
-                            ],
+                                  onHistory: () => openFormHistory(form),
+                                ),
                           ],
-                        ),
+                          if (widget.children.isNotEmpty) ...[
+                            const SizedBox(height: AppSpacing.md),
+                            _sectionLabel(
+                              'SUB-PHASES (${widget.children.length})',
+                            ),
+                            for (final node in widget.children)
+                              StageFolderCard(
+                                node: node,
+                                onTap: () => openSubStage(node),
+                              ),
+                          ],
+                        ],
                       ),
+                    ),
+            ),
           ),
         ],
       ),
@@ -345,13 +382,18 @@ class _FormCardState extends State<_FormCard> {
     final form = widget.form;
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: const EdgeInsets.only(bottom: AppSpacing.md),
       decoration: BoxDecoration(
         color: _formAccent.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(AppRadius.md),
         border: Border.all(color: _formAccent.withValues(alpha: 0.18)),
       ),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.md,
+        AppSpacing.lg,
+        AppSpacing.md,
+      ),
       child: Column(
         children: [
           GestureDetector(
@@ -364,38 +406,44 @@ class _FormCardState extends State<_FormCard> {
                   height: 38,
                   decoration: BoxDecoration(
                     color: _formAccent.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(AppRadius.sm),
                   ),
-                  child: const Icon(Icons.description_outlined, color: _formAccent, size: 18),
+                  child: const Icon(
+                    Icons.description_outlined,
+                    color: _formAccent,
+                    size: 18,
+                  ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: AppSpacing.md),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         form.title,
-                        style: GoogleFonts.sora(
-                          fontSize: 13,
+                        style: context.text.bodyMedium!.copyWith(
                           fontWeight: FontWeight.w600,
-                          color: AppColors.text,
+                          color: context.colors.text,
                         ),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         form.isActive ? 'Active' : form.status,
-                        style: GoogleFonts.sora(fontSize: 11, color: AppColors.muted),
+                        style: context.text.labelLarge!.copyWith(
+                          color: context.colors.muted,
+                          fontWeight: FontWeight.w400,
+                        ),
                       ),
                     ],
                   ),
                 ),
                 AnimatedRotation(
                   turns: _isExpanded ? 0.5 : 0.0,
-                  duration: const Duration(milliseconds: 250),
-                  curve: Curves.fastOutSlowIn,
-                  child: const Icon(
+                  duration: AppMotion.medium,
+                  curve: AppMotion.curve,
+                  child: Icon(
                     Icons.keyboard_arrow_down,
-                    color: AppColors.slate,
+                    color: context.colors.slate,
                     size: 20,
                   ),
                 ),
@@ -405,11 +453,11 @@ class _FormCardState extends State<_FormCard> {
           AnimatedCrossFade(
             firstChild: const SizedBox.shrink(),
             secondChild: Padding(
-              padding: const EdgeInsets.only(top: 12),
+              padding: const EdgeInsets.only(top: AppSpacing.md),
               child: Column(
                 children: [
-                  const Divider(height: 1, color: AppColors.border),
-                  const SizedBox(height: 12),
+                  Divider(height: 1, color: context.colors.border),
+                  const SizedBox(height: AppSpacing.md),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
@@ -421,18 +469,18 @@ class _FormCardState extends State<_FormCard> {
                             width: 34,
                             height: 34,
                             decoration: BoxDecoration(
-                              color: AppColors.white,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: AppColors.border),
+                              color: context.colors.card,
+                              borderRadius: BorderRadius.circular(AppRadius.sm),
+                              border: Border.all(color: context.colors.border),
                             ),
-                            child: const Icon(
+                            child: Icon(
                               Icons.history_rounded,
                               size: 16,
-                              color: AppColors.slate,
+                              color: context.colors.slate,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: AppSpacing.sm),
                       ],
                       ScaleButton(
                         onTap: widget.canFill ? widget.onStart : null,
@@ -443,13 +491,15 @@ class _FormCardState extends State<_FormCard> {
                           decoration: BoxDecoration(
                             color: widget.canFill
                                 ? _formAccent
-                                : AppColors.slate.withValues(alpha: 0.3),
-                            borderRadius: BorderRadius.circular(8),
+                                : context.colors.slate.withValues(alpha: 0.3),
+                            borderRadius: BorderRadius.circular(AppRadius.sm),
                           ),
                           child: Icon(
-                            widget.canFill ? Icons.add_rounded : Icons.lock_outline_rounded,
+                            widget.canFill
+                                ? Icons.add_rounded
+                                : Icons.lock_outline_rounded,
                             size: 16,
-                            color: Colors.white,
+                            color: AppColors.white,
                           ),
                         ),
                       ),
@@ -458,9 +508,11 @@ class _FormCardState extends State<_FormCard> {
                 ],
               ),
             ),
-            crossFadeState: _isExpanded ? CrossFadeState.showSecond : CrossFadeState.showFirst,
-            duration: const Duration(milliseconds: 250),
-            sizeCurve: Curves.fastOutSlowIn,
+            crossFadeState: _isExpanded
+                ? CrossFadeState.showSecond
+                : CrossFadeState.showFirst,
+            duration: AppMotion.medium,
+            sizeCurve: AppMotion.curve,
           ),
         ],
       ),

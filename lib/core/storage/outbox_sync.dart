@@ -7,11 +7,46 @@ import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
 
 import '../network/app_errors.dart';
 import '../network/file_upload.dart';
+import '../network/file_urls.dart';
 import '../network/infrive_api.dart';
 import '../services/connectivity_service.dart';
 import 'outbox_db.dart';
 
-enum _JobOutcome { handled, deferred, paused }
+/// What the outbox is doing right now, so the banner can say something
+/// true. Without this it could only guess from [OutboxSync.pendingCount],
+/// which meant a queue that had given up still read as "Syncing" forever.
+enum SyncStatus {
+  /// Nothing queued, or everything queued has been sent.
+  idle,
+
+  /// A drain pass is running.
+  syncing,
+
+  /// Work remains and a retry is armed — the server refused or couldn't be
+  /// reached, but this is expected to recover without the user.
+  retrying,
+
+  /// A 401 stopped the queue. Nothing further is tried until the user
+  /// signs in again, which calls [OutboxSync.resume].
+  paused,
+}
+
+enum _JobOutcome {
+  /// Finished with: sent, or dropped because it can never run.
+  handled,
+
+  /// Can't run yet: it needs its draft's server name and the `save` that
+  /// supplies it hasn't run. Legitimate and common — a photo attached
+  /// before the first Save Draft waits here with no save queued at all.
+  /// Nothing is armed for it; whatever unblocks it wakes the queue.
+  blocked,
+
+  /// Failed transiently; a backoff timer has been armed for it.
+  retry,
+
+  /// A 401 — the whole queue is now paused.
+  paused,
+}
 
 /// Drains the offline outbox (guide section 10) whenever the app is
 /// online: `save`, `upload` and `submit` jobs against a draft always run
@@ -42,6 +77,10 @@ class OutboxSync {
   /// tests only; production code never needs more than one.
   @visibleForTesting
   static void resetForTesting() {
+    // A pending retry timer would otherwise fire `wake` on the instance
+    // being dropped, long after the test that armed it has closed the
+    // database out from under it.
+    _instance?._retryTimer?.cancel();
     _instance = null;
   }
 
@@ -49,6 +88,11 @@ class OutboxSync {
   final AttachmentUploader _upload;
   final _db = OutboxDatabase.instance;
   final ValueNotifier<int> pendingCount = ValueNotifier<int>(0);
+
+  /// What the queue is doing, so the banner can tell "working on it" apart
+  /// from "stopped, and waiting on you".
+  final ValueNotifier<SyncStatus> status =
+      ValueNotifier<SyncStatus>(SyncStatus.idle);
 
   /// The outbox row id currently mid-network-call, or null between jobs —
   /// lets the Drafts screen show "uploading now" on the right item instead
@@ -58,6 +102,7 @@ class OutboxSync {
   bool _running = false;
   bool _paused = false;
   Timer? _retryTimer;
+  Future<void>? _inFlight;
 
   static const _backoff = [
     Duration(seconds: 5),
@@ -65,6 +110,11 @@ class OutboxSync {
     Duration(minutes: 2),
     Duration(minutes: 10),
   ];
+
+  /// Last-resort wake-up for a pass that ends with work still queued and
+  /// no backoff timer of its own. The queue must never be left with
+  /// nothing scheduled to pick it up again.
+  static const _stallRetry = Duration(minutes: 1);
 
   void start() {
     isOnline.addListener(_onConnectivityChanged);
@@ -76,6 +126,7 @@ class OutboxSync {
   /// paused it) and tries again.
   void resume() {
     _paused = false;
+    if (status.value == SyncStatus.paused) status.value = SyncStatus.idle;
     wake();
   }
 
@@ -95,14 +146,36 @@ class OutboxSync {
   @visibleForTesting
   Future<void> drainForTesting() => _drain();
 
+  /// The pass currently in flight, including one a fire-and-forget
+  /// [wake] started. Tests that go through [resume] or [start] need this
+  /// to await the work they kicked off; `pumpEventQueue` only guesses at
+  /// how many turns a pass takes, and when it guesses low the drain
+  /// outlives the test and touches a torn-down database.
+  @visibleForTesting
+  Future<void> get settled => _inFlight ?? Future<void>.value();
+
   Future<void> refreshPendingCount() async {
     pendingCount.value = await _db.countPending();
   }
 
-  Future<void> _drain() async {
-    if (_running || _paused || !isOnline.value) return;
+  Future<void> _drain() {
+    // Already draining: hand back the pass in flight rather than a
+    // finished future, so an awaiting caller waits for the real work.
+    if (_running) return _inFlight ?? Future<void>.value();
+    // Can't drain — but a job was very likely just enqueued, so recount
+    // anyway. Returning early without this left the banner and the Drafts
+    // badge showing a stale zero for work that was already waiting.
+    if (_paused || !isOnline.value) return refreshPendingCount();
+    return _inFlight = _drainPass();
+  }
+
+  Future<void> _drainPass() async {
     _running = true;
     _retryTimer?.cancel();
+
+    // Whether anything armed its own backoff timer this pass; if nothing
+    // did, `_settle` arms one rather than leaving the queue stranded.
+    var armedRetry = false;
 
     try {
       // Jobs set aside this pass (backoff or blocked on an earlier job for
@@ -114,19 +187,58 @@ class OutboxSync {
             .where((j) => !deferredThisPass.contains(j['id'] as int))
             .toList();
         await refreshPendingCount();
-        if (jobs.isEmpty) return;
+        if (jobs.isEmpty) break;
+
+        status.value = SyncStatus.syncing;
 
         final job = jobs.first;
         final outcome = await _runJob(job);
         if (outcome == _JobOutcome.paused) return;
-        if (outcome == _JobOutcome.deferred) {
-          deferredThisPass.add(job['id'] as int);
-        }
+        if (outcome == _JobOutcome.handled) continue;
+        if (outcome == _JobOutcome.retry) armedRetry = true;
+        deferredThisPass.add(job['id'] as int);
       }
     } finally {
       _running = false;
     }
+
+    await _settle(armedRetry: armedRetry);
   }
+
+  /// Works out what the queue looks like now the pass is over.
+  ///
+  /// The case that matters is work still queued with nothing scheduled to
+  /// pick it up — that is how the queue used to wedge silently while the
+  /// banner went on claiming to sync. Whatever else happened, this leaves
+  /// either an empty queue or a timer.
+  Future<void> _settle({required bool armedRetry}) async {
+    await refreshPendingCount();
+
+    if (pendingCount.value == 0) {
+      status.value = SyncStatus.idle;
+      return;
+    }
+
+    // Offline or paused: the connectivity listener and `resume` are the
+    // wake-ups here, and the banner reads those states directly.
+    if (!isOnline.value || _paused) return;
+
+    if (!armedRetry) _retryTimer = Timer(_stallRetry, wake);
+    status.value = SyncStatus.retrying;
+  }
+
+  /// The HTTP status behind a failed call, when the server answered at all.
+  static int? _statusCodeOf(Object error) => switch (error) {
+        FrappeException(:final statusCode) => statusCode,
+        UploadRejected(:final statusCode) => statusCode,
+        _ => null,
+      };
+
+  /// A 4xx the server means: retrying won't change its answer. 408 (request
+  /// timeout) and 429 (too many requests) are the exceptions: they invite a
+  /// retry.
+  static bool _isRefusal(int? code) =>
+      code != null && code >= 400 && code < 500 && code != 408 && code != 429;
 
   Future<_JobOutcome> _runJob(Map<String, dynamic> job) async {
     final id = job['id'] as int;
@@ -180,7 +292,7 @@ class OutboxSync {
         case 'upload':
           // Needs the draft's server name first — its `save` job (a lower
           // id, so tried earlier this pass) hasn't completed yet.
-          if (serverName == null) return _JobOutcome.deferred;
+          if (serverName == null) return _JobOutcome.blocked;
 
           final payload =
               jsonDecode(job['payload_json'] as String) as Map<String, dynamic>;
@@ -209,17 +321,47 @@ class OutboxSync {
             await _db.setJobResult(id, url);
           }
 
-          final updated = Map<String, dynamic>.from(answers)
-            ..[questionId] = url;
-          await _db.updateDraftAnswers(draftLocalId, updated);
-          await _db.enqueueIfAbsent('save', draftLocalId);
           // The file is on the server now; don't leave a copy behind in
           // local storage.
           unawaited(file.delete().catchError((_) => file));
 
+          // Cancelled while it was uploading (the photo was removed, or its
+          // question hidden): the answer must not get it back.
+          if (!await _db.jobExists(id)) {
+            if (!await _db.hasPendingJobs(draftLocalId)) {
+              await _db.markDraftSynced(draftLocalId);
+            }
+            return _JobOutcome.handled;
+          }
+
+          // Re-read the answers rather than reuse the copy from before the
+          // upload: the user may have changed something in the meantime.
+          final fresh = await _db.getDraft(draftLocalId);
+          final updated = Map<String, dynamic>.from(
+            fresh == null
+                ? answers
+                : jsonDecode(fresh['answers_json'] as String)
+                    as Map<String, dynamic>,
+          );
+          if (payload['append'] == true) {
+            // A question that takes several photos: add this one's link.
+            updated[questionId] = withAttachment(updated[questionId], url);
+          } else {
+            updated[questionId] = url;
+          }
+          await _db.updateDraftAnswers(draftLocalId, updated);
+          await _db.enqueueIfAbsent('save', draftLocalId);
+
         case 'submit':
-          if (serverName == null) return _JobOutcome.deferred;
-          await _api.submit(serverName, answers: answers);
+          if (serverName == null) return _JobOutcome.blocked;
+          // Carries whatever the form screen attached when it queued this
+          // — today that is the note about skipped questions.
+          final raw = job['payload_json'] as String?;
+          final comment = raw == null
+              ? null
+              : (jsonDecode(raw) as Map<String, dynamic>)['comment']
+                    as String?;
+          await _api.submit(serverName, answers: answers, comment: comment);
           await _db.setDraftState(draftLocalId, OutboxDatabase.syncedState);
       }
 
@@ -234,11 +376,19 @@ class OutboxSync {
       }
       return _JobOutcome.handled;
     } catch (error) {
-      if (error is AuthException && error.statusCode == 401) {
+      final code = _statusCodeOf(error);
+      if (code == 401) {
         _paused = true;
+        status.value = SyncStatus.paused;
         return _JobOutcome.paused;
       }
-      if (error is AuthException || error is ValidationException) {
+      // The server answered and said no: no permission, invalid data, a
+      // missing record, a file it won't take. Retrying sends the same
+      // request to the same answer, so stop and show the draft with the
+      // server's reason instead of looping behind a "can't reach" banner.
+      if (error is AuthException ||
+          error is ValidationException ||
+          _isRefusal(code)) {
         await _db.setDraftState(
           draftLocalId,
           'attention',
@@ -247,13 +397,15 @@ class OutboxSync {
         await _db.deleteJob(id);
         return _JobOutcome.handled;
       }
-
-      await _db.bumpAttempt(id, error.toString());
+      // No connection, a timeout, or the server failing (5xx, 408, 429):
+      // worth trying again later.
+      await _db.bumpAttempt(id, describeError(error));
       final delay = _backoff[attempts.clamp(0, _backoff.length - 1)];
       _retryTimer = Timer(delay, wake);
-      return _JobOutcome.deferred;
+      return _JobOutcome.retry;
     } finally {
       if (activeJobId.value == id) activeJobId.value = null;
     }
   }
+
 }

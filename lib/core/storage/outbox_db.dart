@@ -35,7 +35,7 @@ class OutboxDatabase {
     final path = await getDatabasesPath();
     return openDatabase(
       '$path/q_pro_outbox.db',
-      version: 4,
+      version: 5,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -52,7 +52,8 @@ class OutboxDatabase {
         state TEXT NOT NULL,
         error TEXT,
         updated_at INTEGER NOT NULL,
-        synced_at INTEGER
+        synced_at INTEGER,
+        skipped_json TEXT
       )
     ''');
     await db.execute('''
@@ -86,6 +87,9 @@ class OutboxDatabase {
     if (oldVersion < 4) {
       await db.execute('ALTER TABLE drafts ADD COLUMN synced_at INTEGER');
     }
+    if (oldVersion < 5) {
+      await db.execute('ALTER TABLE drafts ADD COLUMN skipped_json TEXT');
+    }
   }
 
   /// Opens a database with this class's exact schema via [factory] at
@@ -100,7 +104,7 @@ class OutboxDatabase {
     return factory.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 4,
+        version: 5,
         onCreate: _onCreate,
         onUpgrade: _onUpgrade,
       ),
@@ -139,6 +143,7 @@ class OutboxDatabase {
       'error': null,
       'updated_at': DateTime.now().millisecondsSinceEpoch,
       'synced_at': null,
+      'skipped_json': null,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
@@ -181,6 +186,32 @@ class OutboxDatabase {
     );
   }
 
+  /// Which questions the user stepped past on this draft, and the last
+  /// "skip section" batch per section so its Undo survives too. Kept beside
+  /// the answers rather than inside them: a skip is a note to the user and
+  /// must never be sent to the server as if it were an answer.
+  Future<void> updateDraftSkips(
+    String localId, {
+    required Set<String> questionIds,
+    required Map<String, List<String>> sectionBatches,
+  }) async {
+    final db = await _database;
+    final empty = questionIds.isEmpty && sectionBatches.isEmpty;
+    await db.update(
+      'drafts',
+      {
+        'skipped_json': empty
+            ? null
+            : jsonEncode({
+                'questions': questionIds.toList(),
+                'sections': sectionBatches,
+              }),
+      },
+      where: 'local_id = ?',
+      whereArgs: [localId],
+    );
+  }
+
   Future<void> setDraftServerName(String localId, String serverName) async {
     final db = await _database;
     await db.update(
@@ -212,15 +243,21 @@ class OutboxDatabase {
   /// Every draft keeps a local row — even one saved or submitted straight
   /// to the server without ever touching the outbox — so filtering on
   /// `state` alone would wrongly list already-synced online drafts as
-  /// "waiting to sync" forever. A draft that never went through the queue
-  /// has no `synced_at` stamp, so it stays off the screen entirely. A
-  /// `scratch` fill was never saved, so it's never listed either.
+  /// "waiting to sync" forever. A draft the server already has carries a
+  /// `server_name` ([setDraftServerName]) and, if it went through the
+  /// queue, a `synced_at` stamp; one saved straight to the server has the
+  /// name without the stamp, and stays off the screen. A draft kept only
+  /// on this device has neither, and belongs on the screen: it is work
+  /// the server has not heard of, which is the whole point of the list.
+  /// A `scratch` fill was abandoned before anything was entered, so it's
+  /// never listed.
   Future<List<Map<String, dynamic>>> getAllDrafts() async {
     final db = await _database;
     return db.rawQuery('''
       SELECT DISTINCT d.* FROM drafts d
       WHERE d.state != '$scratchState'
         AND (d.state = 'attention'
+         OR d.server_name IS NULL
          OR d.synced_at IS NOT NULL
          OR EXISTS (SELECT 1 FROM outbox o WHERE o.draft_local_id = d.local_id))
       ORDER BY d.updated_at DESC
@@ -295,8 +332,14 @@ class OutboxDatabase {
 
   /// Queues [kind] (`save` or `submit`) for [draftLocalId] unless a job of
   /// that kind is already pending for it, so repeated edits don't pile up
-  /// duplicate jobs.
-  Future<void> enqueueIfAbsent(String kind, String draftLocalId) async {
+  /// duplicate jobs. [payload] rides along for the few jobs that need more
+  /// than the draft itself — a `submit`'s comment, say — and is read back
+  /// when the queue runs the job, long after the screen that queued it.
+  Future<void> enqueueIfAbsent(
+    String kind,
+    String draftLocalId, {
+    Map<String, dynamic>? payload,
+  }) async {
     final db = await _database;
     final existing = await db.query(
       'outbox',
@@ -307,6 +350,9 @@ class OutboxDatabase {
     await db.insert('outbox', {
       'kind': kind,
       'draft_local_id': draftLocalId,
+      'payload_json': payload == null || payload.isEmpty
+          ? null
+          : jsonEncode(payload),
       'created_at': DateTime.now().millisecondsSinceEpoch,
       'attempts': 0,
       'last_error': null,
@@ -379,6 +425,133 @@ class OutboxDatabase {
       'last_error': null,
     });
     await _clearSyncedMark(db, draftLocalId);
+  }
+
+  /// Unsent drafts someone has actually worked on, keyed `stage::form` (stage
+  /// empty when null) to the newest one's local id — what the project forms
+  /// list shows as In Progress. Includes a fill that was started and left
+  /// (a scratch row with at least one answer), a saved or queued draft, and
+  /// one needing attention. Leaves out a scratch row that was only opened
+  /// (no answers), a submitted draft, and one already queued to submit.
+  Future<Map<String, String>> inProgressDraftsByFormStage() async {
+    final db = await _database;
+    final rows = await db.rawQuery('''
+      SELECT d.local_id, d.form, d.stage, d.state, d.answers_json
+      FROM drafts d
+      WHERE d.state != '$syncedState'
+        AND NOT EXISTS (SELECT 1 FROM outbox o
+                        WHERE o.draft_local_id = d.local_id AND o.kind = 'submit')
+      ORDER BY d.updated_at DESC
+    ''');
+    final result = <String, String>{};
+    for (final row in rows) {
+      final answers = (row['answers_json'] as String?)?.trim() ?? '';
+      if (row['state'] == scratchState && (answers.isEmpty || answers == '{}')) {
+        continue;
+      }
+      result.putIfAbsent(
+        '${row['stage'] ?? ''}::${row['form']}',
+        () => row['local_id'] as String,
+      );
+    }
+    return result;
+  }
+
+  /// Queues one more photo for [questionId] on [draftLocalId], alongside any
+  /// already waiting, for questions that take several photos. Uploading it
+  /// adds its link to the answer's list instead of replacing the answer
+  /// (`append` in the payload). The same file queued twice is kept once.
+  Future<void> enqueuePhotoUpload(
+    String draftLocalId,
+    String questionId,
+    String path,
+  ) async {
+    final db = await _database;
+    for (final row in await _uploadRows(db, draftLocalId)) {
+      final payload = _uploadPayload(row);
+      if (payload['questionId'] == questionId && payload['path'] == path) {
+        await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
+      }
+    }
+    await db.insert('outbox', {
+      'kind': 'upload',
+      'draft_local_id': draftLocalId,
+      'payload_json': jsonEncode({
+        'questionId': questionId,
+        'path': path,
+        'append': true,
+      }),
+      'created_at': DateTime.now().millisecondsSinceEpoch,
+      'attempts': 0,
+      'last_error': null,
+    });
+    await _clearSyncedMark(db, draftLocalId);
+  }
+
+  /// Drops queued uploads for [questionId] on [draftLocalId]: every one, or
+  /// only the one for [path]. For a photo the user removed, or a question
+  /// hidden by a `depends_on` rule, so the stale file never reaches the
+  /// server.
+  Future<void> cancelUpload(
+    String draftLocalId,
+    String questionId, {
+    String? path,
+  }) async {
+    final db = await _database;
+    for (final row in await _uploadRows(db, draftLocalId)) {
+      final payload = _uploadPayload(row);
+      if (payload['questionId'] != questionId) continue;
+      if (path != null && payload['path'] != path) continue;
+      await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
+    }
+  }
+
+  /// questionId -> every local file still waiting to upload for it, oldest
+  /// first. The multi-photo counterpart of [pendingUploadsForDraft].
+  Future<Map<String, List<String>>> pendingUploadListsForDraft(
+    String draftLocalId,
+  ) async {
+    final db = await _database;
+    final result = <String, List<String>>{};
+    for (final row in await _uploadRows(db, draftLocalId)) {
+      final payload = _uploadPayload(row);
+      final questionId = payload['questionId'];
+      final path = payload['path'];
+      if (questionId is String && path is String) {
+        result.putIfAbsent(questionId, () => []).add(path);
+      }
+    }
+    return result;
+  }
+
+  /// Whether outbox job [id] is still queued: false once it was cancelled.
+  Future<bool> jobExists(int id) async {
+    final db = await _database;
+    final rows = await db.query(
+      'outbox',
+      columns: ['id'],
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    return rows.isNotEmpty;
+  }
+
+  Future<List<Map<String, dynamic>>> _uploadRows(
+    Database db,
+    String draftLocalId,
+  ) =>
+      db.query(
+        'outbox',
+        where: "kind = 'upload' AND draft_local_id = ?",
+        whereArgs: [draftLocalId],
+        orderBy: 'id ASC',
+      );
+
+  static Map<String, dynamic> _uploadPayload(Map<String, dynamic> row) {
+    final raw = row['payload_json'] as String?;
+    if (raw == null) return const {};
+    final decoded = jsonDecode(raw);
+    return decoded is Map<String, dynamic> ? decoded : const {};
   }
 
   Future<List<Map<String, dynamic>>> pendingJobs() async {

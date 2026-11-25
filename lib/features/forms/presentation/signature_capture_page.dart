@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:q_pro/core/theme/app_colors.dart';
 import 'package:signature/signature.dart';
 
 // ---------------- SIGNATURE CAPTURE SCREEN ----------------
@@ -25,9 +26,9 @@ class _SignatureCapturePageState extends State<SignatureCapturePage> {
 
   Future<void> save() async {
     if (controller.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Draw a signature first.')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Draw a signature first.')));
       return;
     }
 
@@ -50,12 +51,15 @@ class _SignatureCapturePageState extends State<SignatureCapturePage> {
         ],
       ),
       body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Signature(controller: controller, backgroundColor: Colors.white),
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        child: Signature(
+          controller: controller,
+          backgroundColor: AppColors.white,
+        ),
       ),
       bottomNavigationBar: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(AppSpacing.lg),
           child: FilledButton(
             onPressed: save,
             child: const Text('Save signature'),

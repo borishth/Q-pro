@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../theme/app_colors.dart';
 import 'scale_button.dart';
@@ -16,20 +16,25 @@ class AppNavBar extends StatelessWidget {
     this.breadcrumb,
     this.onBack,
     this.trailing,
-    this.backgroundColor = AppColors.navy,
+    this.backgroundColor,
   });
 
   final String title;
   final String? breadcrumb;
   final VoidCallback? onBack;
   final Widget? trailing;
-  final Color backgroundColor;
+  final Color? backgroundColor;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      color: backgroundColor,
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+      color: backgroundColor ?? context.colors.navy,
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        0,
+        AppSpacing.lg,
+        AppSpacing.lg,
+      ),
       child: Row(
         children: [
           ScaleButton(
@@ -38,7 +43,7 @@ class AppNavBar extends StatelessWidget {
               width: 36,
               height: 36,
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.12),
+                color: AppColors.white.withValues(alpha: 0.12),
                 shape: BoxShape.circle,
               ),
               child: const Icon(
@@ -48,7 +53,7 @@ class AppNavBar extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: AppSpacing.md),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -56,8 +61,7 @@ class AppNavBar extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: GoogleFonts.sora(
-                    fontSize: 15,
+                  style: context.text.titleSmall!.copyWith(
                     fontWeight: FontWeight.w600,
                     color: AppColors.white,
                     letterSpacing: 0.01,
@@ -66,9 +70,9 @@ class AppNavBar extends StatelessWidget {
                 if (breadcrumb != null)
                   Text(
                     breadcrumb!,
-                    style: GoogleFonts.ibmPlexMono(
-                      fontSize: 11,
-                      color: Colors.white.withValues(alpha: 0.55),
+                    style: context.mono.labelLarge!.copyWith(
+                      color: AppColors.white.withValues(alpha: 0.55),
+                      fontWeight: FontWeight.w400,
                     ),
                   ),
               ],

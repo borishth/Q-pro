@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../theme/app_colors.dart';
 
@@ -13,26 +13,32 @@ class StatusTag extends StatelessWidget {
   final String label;
   final TagType type;
 
-  Color get _bg => switch (type) {
-        TagType.green => AppColors.tagGreenBg,
-        TagType.yellow => AppColors.tagYellowBg,
-        TagType.red => AppColors.tagRedBg,
-      };
+  Color _bg(BuildContext context) => switch (type) {
+    TagType.green => context.colors.tagGreenBg,
+    TagType.yellow => context.colors.tagYellowBg,
+    TagType.red => context.colors.tagRedBg,
+  };
 
-  Color get _fg => switch (type) {
-        TagType.green => AppColors.green,
-        TagType.yellow => AppColors.yellow,
-        TagType.red => AppColors.red,
-      };
+  Color _fg(BuildContext context) => switch (type) {
+    TagType.green => AppColors.green,
+    TagType.yellow => context.colors.warningText,
+    TagType.red => AppColors.red,
+  };
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.xs,
+      ),
       decoration: BoxDecoration(
-        color: _bg,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: _fg.withValues(alpha: 0.16), width: 1),
+        color: _bg(context),
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(
+          color: _fg(context).withValues(alpha: 0.16),
+          width: 1,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -40,15 +46,17 @@ class StatusTag extends StatelessWidget {
           Container(
             width: 5,
             height: 5,
-            margin: const EdgeInsets.only(right: 6),
-            decoration: BoxDecoration(color: _fg, shape: BoxShape.circle),
+            margin: const EdgeInsets.only(right: AppSpacing.sm),
+            decoration: BoxDecoration(
+              color: _fg(context),
+              shape: BoxShape.circle,
+            ),
           ),
           Text(
             label,
-            style: GoogleFonts.ibmPlexMono(
-              fontSize: 10,
+            style: context.mono.labelMedium!.copyWith(
               fontWeight: FontWeight.w600,
-              color: _fg,
+              color: _fg(context),
               letterSpacing: 0.4,
             ),
           ),

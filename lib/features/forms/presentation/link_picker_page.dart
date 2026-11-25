@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:q_pro/core/theme/app_tokens.dart';
+import 'package:q_pro/core/widgets/skeleton.dart';
 
 import '../../../core/network/app_errors.dart';
 import '../../../core/network/session.dart';
@@ -75,32 +77,35 @@ class _LinkPickerPageState extends State<LinkPickerPage> {
           ),
         ],
       ),
-      body: isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : errorMessage != null
-              ? ErrorStateView(
-                  message: errorMessage!,
-                  onRetry: fetchRows,
-                )
-              : rows.isEmpty
-                  ? const EmptyStateView(
-                      icon: Icons.link_off_rounded,
-                      title: 'Nothing to link to',
-                      body: 'This form has no submissions yet, so there is '
-                          'nothing to pick.',
-                    )
-                  : ListView.builder(
-                      itemCount: rows.length,
-                      itemBuilder: (context, index) {
-                        final row = rows[index];
-                        return ListTile(
-                          leading: const Icon(Icons.description_outlined),
-                          title: Text(row.name),
-                          subtitle: Text(row.status),
-                          onTap: () => Navigator.of(context).pop(row.name),
-                        );
-                      },
-                    ),
+      body: AnimatedSwitcher(
+        duration: AppMotion.medium,
+        switchInCurve: AppMotion.curve,
+        switchOutCurve: AppMotion.curve,
+        child: isLoading
+            ? const SkeletonList(semanticLabel: 'Loading')
+            : errorMessage != null
+            ? ErrorStateView(message: errorMessage!, onRetry: fetchRows)
+            : rows.isEmpty
+            ? const EmptyStateView(
+                icon: Icons.link_off_rounded,
+                title: 'Nothing to link to',
+                body:
+                    'This form has no submissions yet, so there is '
+                    'nothing to pick.',
+              )
+            : ListView.builder(
+                itemCount: rows.length,
+                itemBuilder: (context, index) {
+                  final row = rows[index];
+                  return ListTile(
+                    leading: const Icon(Icons.description_outlined),
+                    title: Text(row.name),
+                    subtitle: Text(row.status),
+                    onTap: () => Navigator.of(context).pop(row.name),
+                  );
+                },
+              ),
+      ),
     );
   }
 }

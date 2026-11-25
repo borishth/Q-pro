@@ -1,16 +1,16 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' show sqrt;
 
-import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
+import 'package:flutter/foundation.dart'
+    show kDebugMode, debugPrint, listEquals;
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:whisper_ggml/whisper_ggml.dart';
 
-import '../services/whisper_service.dart';
+import '../services/cactus_engine.dart';
+import '../services/wav_decoder.dart';
 import '../theme/app_colors.dart';
 
 /// One-time onboarding-hint flags (persisted across launches). Users often
@@ -20,8 +20,16 @@ const String _kStopHintShownKey = 'mic_dictation_stop_hint_shown';
 
 enum MicPhase { idle, recording, transcribing }
 
-/// Mic recording + offline Whisper transcription lifecycle for one field.
+/// Mic recording + offline Whistle transcription lifecycle for one field.
 class MicDictationController extends ChangeNotifier {
+  MicDictationController({this.keywords = const []});
+
+  /// Words and phrases to bias this field's transcription towards — the
+  /// question's own label and option values. The decoder lifts their
+  /// probability while it runs, which is what lets site vocabulary beat the
+  /// ordinary words that sound like it. See [CactusEngine.transcribe].
+  final List<String> keywords;
+
   final _recorder = AudioRecorder();
   Timer? _pulseTimer;
   bool _disposed = false;
@@ -58,22 +66,37 @@ class MicDictationController extends ChangeNotifier {
   Future<void> _start() async {
     final status = await Permission.microphone.request();
     if (!status.isGranted) {
-      onError?.call('Microphone permission denied');
+      onError?.call(
+        status.isPermanentlyDenied
+            ? "Microphone is blocked for Q-Pro. Allow it in the phone's "
+                  'app settings.'
+            : 'Microphone permission denied',
+      );
       return;
     }
 
-    final tmp = await getTemporaryDirectory();
-    final path =
-        '${tmp.path}/dictation_${DateTime.now().millisecondsSinceEpoch}.wav';
+    try {
+      final tmp = await getTemporaryDirectory();
+      final path =
+          '${tmp.path}/dictation_${DateTime.now().millisecondsSinceEpoch}.wav';
 
-    await _recorder.start(
-      const RecordConfig(
-        encoder: AudioEncoder.wav,
-        sampleRate: 16000,
-        numChannels: 1,
-      ),
-      path: path,
-    );
+      await _recorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.wav,
+          // What the model takes, so nothing has to be resampled between
+          // here and the engine.
+          sampleRate: kWhistleSampleRate,
+          numChannels: 1,
+        ),
+        path: path,
+      );
+    } catch (e) {
+      // e.g. the microphone is in use by another app. Without this the tap
+      // simply did nothing.
+      _set(phase: MicPhase.idle, pulseOn: false);
+      onError?.call("Couldn't start recording: $e");
+      return;
+    }
 
     _set(phase: MicPhase.recording, pulseOn: true);
     onRecordingStarted?.call();
@@ -96,61 +119,58 @@ class MicDictationController extends ChangeNotifier {
     }
 
     _set(phase: MicPhase.transcribing, pulseOn: false);
-    if (kDebugMode) {
-      final bytes = File(path).readAsBytesSync();
-      var peak = 0;
-      var clipped = 0;
-      var sumSq = 0.0;
-      var n = 0;
-      for (var i = 44; i + 1 < bytes.length; i += 2) {
-        var v = bytes[i] | (bytes[i + 1] << 8);
-        if (v > 32767) v -= 65536;
-        final a = v.abs();
-        if (a > peak) peak = a;
-        if (a >= 32000) clipped++;
-        sumSq += v * v;
-        n++;
-      }
-      final rms = n == 0 ? 0 : sqrt(sumSq / n).round();
-      debugPrint('[dictation] recorded ${bytes.length} bytes, peak $peak, '
-          'rms $rms, clipped samples $clipped/$n (peak ~0 = silence, '
-          'many clipped = mic gain too high)');
-    }
 
     try {
-      final modelPath = await whisperModelPath();
-      final whisper = Whisper(
-        model: WhisperModel.baseEn,
-        modelDir: modelPath.replaceAll('/ggml-base.en.bin', ''),
-      );
-      final response = await whisper.transcribe(
-        transcribeRequest: TranscribeRequest(
-          audio: path,
-          language: 'en',
-          isNoTimestamps: true,
-          suppressNonSpeechTokens: true,
-        ),
-        modelPath: modelPath,
+      // The recorder already writes 16 kHz mono PCM16, which is what the
+      // engine takes, so this is a header parse and a scale rather than a
+      // re-encode.
+      final audio = decodeWav(await File(path).readAsBytes());
+
+      if (kDebugMode) {
+        debugPrint(
+          '[dictation] ${audio.duration.inMilliseconds}ms, '
+          '${audio.sampleRate}Hz x${audio.channels}, '
+          '${audio.samples.length} samples, '
+          'peak ${peakAmplitude(audio.samples).toStringAsFixed(3)} '
+          '(peak ~0 = silence)',
+        );
+      }
+
+      // Nothing was captured: the model would return an empty transcript and
+      // the user would be told to speak more clearly, which is the wrong
+      // advice for a mic that recorded nothing.
+      if (audio.samples.isEmpty || peakAmplitude(audio.samples) < 0.005) {
+        _set(phase: MicPhase.idle);
+        onError?.call("Didn't pick up any sound — check the microphone");
+        return;
+      }
+
+      final text = await CactusEngine.instance.transcribe(
+        audio.samples,
+        keywords: keywords,
       );
 
-      debugPrint('[dictation] whisper raw text: "${response.text}"');
-      final text = response.text.trim();
+      debugPrint('[dictation] transcript: "$text"');
       _set(phase: MicPhase.idle);
       if (text.isEmpty) {
         onError?.call("Couldn't understand — try speaking clearly");
       } else {
         onResult?.call(text);
       }
+    } on WavFormatException catch (e) {
+      _set(phase: MicPhase.idle);
+      onError?.call(e.message);
+    } on CactusException catch (e) {
+      _set(phase: MicPhase.idle);
+      onError?.call(e.message);
     } catch (e) {
       _set(phase: MicPhase.idle);
       onError?.call('Transcription error: $e');
     } finally {
       unawaited(() async {
         try {
-          // whisper_ggml writes a converted copy next to the recording.
-          for (final f in [File(path), File('$path.wav')]) {
-            if (f.existsSync()) await f.delete();
-          }
+          final f = File(path);
+          if (f.existsSync()) await f.delete();
         } catch (_) {}
       }());
     }
@@ -166,7 +186,7 @@ class MicDictationController extends ChangeNotifier {
 }
 
 /// Icon-only button that records the mic and transcribes it offline via the
-/// bundled Whisper model, then hands the text back through [onTranscribed].
+/// bundled Whistle model, then hands the text back through [onTranscribed].
 /// Adds no container/border, so it drops into a field's trailing-icon slot.
 class MicDictationButton extends StatefulWidget {
   const MicDictationButton({
@@ -174,25 +194,49 @@ class MicDictationButton extends StatefulWidget {
     required this.onTranscribed,
     this.iconSize = 20,
     this.idleColor,
+    this.keywords = const [],
   });
 
   final ValueChanged<String> onTranscribed;
   final double iconSize;
   final Color? idleColor;
 
+  /// Vocabulary to bias this field's transcription towards — see
+  /// [MicDictationController.keywords].
+  final List<String> keywords;
+
   @override
   State<MicDictationButton> createState() => _MicDictationButtonState();
 }
 
 class _MicDictationButtonState extends State<MicDictationButton> {
-  final _controller = MicDictationController();
+  late MicDictationController _controller;
 
   @override
   void initState() {
     super.initState();
+    _controller = MicDictationController(keywords: widget.keywords);
+    _wire();
+  }
+
+  void _wire() {
     _controller.onResult = (t) => widget.onTranscribed(t);
     _controller.onError = _showSnack;
     _controller.onRecordingStarted = _maybeShowStopHint;
+  }
+
+  @override
+  void didUpdateWidget(MicDictationButton old) {
+    super.didUpdateWidget(old);
+    // The keyword list is fixed at construction, so a field whose question
+    // changed under it (a rebuilt form) needs a fresh controller — but not
+    // mid-dictation, which would drop the recording on the floor.
+    if (!listEquals(old.keywords, widget.keywords) &&
+        _controller.phase == MicPhase.idle) {
+      _controller.dispose();
+      _controller = MicDictationController(keywords: widget.keywords);
+      _wire();
+    }
   }
 
   @override
@@ -241,7 +285,7 @@ class _MicDictationButtonState extends State<MicDictationButton> {
       builder: (ctx) => AlertDialog(
         backgroundColor: AppColors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text(
+        title: Text(
           'No need to hold',
           style: TextStyle(
             fontWeight: FontWeight.bold,
@@ -249,7 +293,7 @@ class _MicDictationButtonState extends State<MicDictationButton> {
             fontSize: 16,
           ),
         ),
-        content: const Text(
+        content: Text(
           "Just tap the mic once to start recording, then tap it again to "
           "stop. You don't have to hold the button down.",
           style: TextStyle(color: AppColors.text, fontSize: 14, height: 1.5),
@@ -257,7 +301,7 @@ class _MicDictationButtonState extends State<MicDictationButton> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text(
+            child: Text(
               'Got it',
               style: TextStyle(
                 color: AppColors.orange,
@@ -284,7 +328,7 @@ class _MicDictationButtonState extends State<MicDictationButton> {
         return SizedBox(
           width: size,
           height: size,
-          child: const CircularProgressIndicator(
+          child: CircularProgressIndicator(
             strokeWidth: 2,
             valueColor: AlwaysStoppedAnimation<Color>(AppColors.orange),
           ),

@@ -19,22 +19,21 @@ class ScaleButton extends StatefulWidget {
   State<ScaleButton> createState() => _ScaleButtonState();
 }
 
-class _ScaleButtonState extends State<ScaleButton> with SingleTickerProviderStateMixin {
+class _ScaleButtonState extends State<ScaleButton>
+    with SingleTickerProviderStateMixin {
   late AnimationController _controller;
   late Animation<double> _scaleAnimation;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: widget.duration,
-    );
+    _controller = AnimationController(vsync: this, duration: widget.duration);
     _scaleAnimation = Tween<double>(begin: 1.0, end: widget.scaleBound).animate(
       CurvedAnimation(
         parent: _controller,
         curve: Curves.easeInOut,
-        reverseCurve: Curves.easeOutBack, // gives a subtle elastic bounce on release!
+        reverseCurve:
+            Curves.easeOutBack, // gives a subtle elastic bounce on release!
       ),
     );
   }
@@ -71,10 +70,7 @@ class _ScaleButtonState extends State<ScaleButton> with SingleTickerProviderStat
       onTapUp: _handleTapUp,
       onTapCancel: _handleTapCancel,
       behavior: HitTestBehavior.opaque,
-      child: ScaleTransition(
-        scale: _scaleAnimation,
-        child: widget.child,
-      ),
+      child: ScaleTransition(scale: _scaleAnimation, child: widget.child),
     );
   }
 }

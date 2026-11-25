@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:q_pro/core/widgets/app_card.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../../../core/theme/app_colors.dart';
 import '../models/hierarchy.dart';
@@ -15,7 +16,9 @@ IconData stageIcon(StageNode node) {
       lower.contains('rebar')) {
     return Icons.foundation_outlined;
   }
-  if (lower.contains('electrical') || lower.contains('power') || lower.contains('mep')) {
+  if (lower.contains('electrical') ||
+      lower.contains('power') ||
+      lower.contains('mep')) {
     return Icons.electrical_services_outlined;
   }
   if (lower.contains('road') || lower.contains('pavement')) {
@@ -37,17 +40,23 @@ IconData stageIcon(StageNode node) {
   return Icons.layers_outlined;
 }
 
-Color stageColor(StageNode node) {
+Color stageColor(BuildContext context, StageNode node) {
   final lower = '${node.name} ${node.type}'.toLowerCase();
-  if (lower.contains('civil') || lower.contains('concrete')) return AppColors.navy;
-  if (lower.contains('electrical') || lower.contains('mep')) return AppColors.green;
-  if (lower.contains('road')) return AppColors.orange;
-  if (lower.contains('water')) return Colors.blue;
-  if (lower.contains('finish') || lower.contains('brick') || lower.contains('facade')) {
-    return Colors.teal;
+  if (lower.contains('civil') || lower.contains('concrete')) {
+    return context.colors.navy3;
+  }
+  if (lower.contains('electrical') || lower.contains('mep')) {
+    return AppColors.green;
+  }
+  if (lower.contains('road')) return context.colors.orange;
+  if (lower.contains('water')) return AppColors.sky;
+  if (lower.contains('finish') ||
+      lower.contains('brick') ||
+      lower.contains('facade')) {
+    return AppColors.gradientEmerald.last;
   }
   if (lower.contains('safety')) return AppColors.red;
-  return AppColors.slate;
+  return context.colors.slate;
 }
 
 /// A single stage/sub-phase row card, shared by the top-level stage list
@@ -68,7 +77,7 @@ class StageFolderCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final tappable = _tappable;
     final icon = stageIcon(node);
-    final color = tappable ? stageColor(node) : AppColors.slate;
+    final color = tappable ? stageColor(context, node) : context.colors.slate;
 
     final subtitleParts = [
       '${node.children.length.toString().padLeft(2, '0')} sub-phases',
@@ -76,71 +85,54 @@ class StageFolderCard extends StatelessWidget {
     ];
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: AppSpacing.md),
       child: Opacity(
         opacity: tappable ? 1 : 0.5,
-        child: Container(
-          decoration: BoxDecoration(
-            color: AppColors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.border, width: 1.5),
-            boxShadow: [
-              BoxShadow(
-                color: AppColors.navy.withValues(alpha: 0.02),
-                blurRadius: 10,
-                offset: const Offset(0, 4),
+        child: AppCard(
+          onTap: tappable ? onTap : null,
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                ),
+                child: Icon(icon, color: color, size: 20),
+              ),
+              const SizedBox(width: AppSpacing.lg),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      node.name,
+                      style: context.text.bodyLarge!.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: context.colors.text,
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    Text(
+                      subtitleParts.join(' · '),
+                      style: context.text.labelLarge!.copyWith(
+                        color: context.colors.muted,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                tappable
+                    ? Icons.chevron_right_rounded
+                    : Icons.lock_outline_rounded,
+                color: context.colors.slate,
+                size: tappable ? 20 : 16,
               ),
             ],
-          ),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(18),
-            onTap: tappable ? onTap : null,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: color.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(icon, color: color, size: 20),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          node.name,
-                          style: GoogleFonts.sora(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.text,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          subtitleParts.join(' · '),
-                          style: GoogleFonts.sora(
-                            fontSize: 11,
-                            color: AppColors.muted,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Icon(
-                    tappable ? Icons.chevron_right_rounded : Icons.lock_outline_rounded,
-                    color: AppColors.slate,
-                    size: tappable ? 20 : 16,
-                  ),
-                ],
-              ),
-            ),
           ),
         ),
       ),

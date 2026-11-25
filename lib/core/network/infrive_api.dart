@@ -8,6 +8,7 @@ import '../../features/forms/models/submission_row.dart';
 import '../../features/inbox/models/inbox_row.dart';
 import '../../features/notifications/models/app_notification.dart';
 import '../../features/projects/models/project.dart';
+import '../../features/projects/models/project_member.dart';
 import '../../features/stages/models/hierarchy.dart';
 import '../../features/stages/models/stage_dashboard.dart';
 import '../storage/outbox_db.dart';
@@ -62,6 +63,15 @@ class InfriveApi {
   Future<Project> getProject(String project) async => Project.fromJson(
         await _call('projects.get_project', {'project': project}, get: true),
       );
+
+  /// The people on [project] (active or not), for the overview's Members
+  /// tile. Open to anyone who may view the project.
+  Future<List<ProjectMember>> listMembers(String project) async =>
+      (await _call<List>('projects.list_members', {'project': project},
+              get: true))
+          .map((e) =>
+              ProjectMember.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
 
   // ---- hierarchy
 

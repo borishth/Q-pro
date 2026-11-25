@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:q_pro/core/theme/app_colors.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
+import 'package:q_pro/core/widgets/skeleton.dart';
 
 import '../../../core/storage/outbox_db.dart';
 import '../../../core/storage/outbox_sync.dart';
@@ -19,6 +22,10 @@ class _DraftsPageState extends State<DraftsPage> {
   bool isLoading = true;
   List<Map<String, dynamic>> drafts = [];
   Map<String, List<Map<String, dynamic>>> uploadsByDraft = {};
+
+  /// The last failure of a draft's still-queued job and how many tries it
+  /// has had — the reason behind the "Couldn't sync yet" banner.
+  Map<String, ({String error, int attempts})> lastFailureByDraft = {};
 
   /// A draft the queue has finished with. It stays on this screen as a
   /// done receipt — otherwise it would just disappear the moment the
@@ -53,15 +60,25 @@ class _DraftsPageState extends State<DraftsPage> {
     setState(() => isLoading = true);
     final all = await OutboxDatabase.instance.getAllDrafts();
     final uploads = <String, List<Map<String, dynamic>>>{};
+    final failures = <String, ({String error, int attempts})>{};
     for (final draft in all) {
       final localId = draft['local_id'] as String;
-      final jobs = await OutboxDatabase.instance.uploadJobsForDraft(localId);
-      if (jobs.isNotEmpty) uploads[localId] = jobs;
+      final jobs = await OutboxDatabase.instance.jobsForDraft(localId);
+      final uploadJobs = jobs.where((j) => j['kind'] == 'upload').toList();
+      if (uploadJobs.isNotEmpty) uploads[localId] = uploadJobs;
+      for (final job in jobs) {
+        final error = job['last_error'] as String?;
+        final attempts = job['attempts'] as int? ?? 0;
+        if (error != null && error.isNotEmpty && attempts > 0) {
+          failures[localId] = (error: error, attempts: attempts);
+        }
+      }
     }
     if (!mounted) return;
     setState(() {
       drafts = all;
       uploadsByDraft = uploads;
+      lastFailureByDraft = failures;
       isLoading = false;
     });
   }
@@ -89,9 +106,8 @@ class _DraftsPageState extends State<DraftsPage> {
   Future<void> clear(String localId) async {
     await OutboxDatabase.instance.deleteDraftAndJobs(localId);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Removed from drafts.')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Removed from drafts.')));
     fetchDrafts();
   }
 
@@ -101,7 +117,9 @@ class _DraftsPageState extends State<DraftsPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          removed == 1 ? '1 synced draft cleared.' : '$removed synced drafts cleared.',
+          removed == 1
+              ? '1 synced draft cleared.'
+              : '$removed synced drafts cleared.',
         ),
       ),
     );
@@ -145,19 +163,23 @@ class _DraftsPageState extends State<DraftsPage> {
     final syncedAt = draft['synced_at'] as int?;
     final synced = isSynced(draft);
     final submitted = isSubmitted(draft);
+    // Only a draft still waiting to sync has a failure worth showing.
+    final failure = state != 'attention' && !synced
+        ? lastFailureByDraft[localId]
+        : null;
 
     final (label, color, icon) = switch (state) {
-      'attention' => ('Needs attention', Colors.red, Icons.error_outline),
-      _ when submitted => ('Submitted', Colors.green.shade700, Icons.check_circle),
-      _ when synced => ('Synced', Colors.green.shade700, Icons.check_circle),
-      'syncing' => ('Uploading', Colors.blue, Icons.cloud_upload_outlined),
-      _ => ('Waiting to upload', Colors.orange, Icons.schedule),
+      'attention' => ('Needs attention', AppColors.red, Icons.error_outline),
+      _ when submitted => ('Submitted', AppColors.green, Icons.check_circle),
+      _ when synced => ('Synced', AppColors.green, Icons.check_circle),
+      'syncing' => ('Uploading', AppColors.info, Icons.cloud_upload_outlined),
+      _ => ('Waiting to upload', AppColors.yellow, Icons.schedule),
     };
 
     return Card(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: const EdgeInsets.only(bottom: AppSpacing.md),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(AppSpacing.lg),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -166,31 +188,48 @@ class _DraftsPageState extends State<DraftsPage> {
                 Expanded(
                   child: Text(
                     draft['form'] as String,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                    style: context.text.titleSmall,
                   ),
                 ),
                 Chip(
                   avatar: Icon(icon, size: 18, color: color),
                   label: Text(label),
                   backgroundColor: color.withValues(alpha: 0.15),
-                  labelStyle: TextStyle(color: color),
+                  labelStyle: context.text.labelLarge!.copyWith(color: color),
                   side: BorderSide.none,
                   visualDensity: VisualDensity.compact,
                 ),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: AppSpacing.xs),
             Text(
               synced && syncedAt != null
                   ? '$label ${relativeTime(syncedAt)}'
                   : relativeTime(updatedAt),
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+              style: context.text.bodyMedium!.copyWith(
+                color: context.colors.muted,
+              ),
             ),
-            if (error != null && error.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            if (failure != null) ...[
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                failure.attempts == 1
+                    ? 'Last try failed: ${failure.error}'
+                    : 'Last try failed (${failure.attempts} tries): '
+                          '${failure.error}',
+                style: context.text.bodyMedium!.copyWith(
+                  color: AppColors.yellow,
+                ),
+              ),
             ],
-            const SizedBox(height: 12),
+            if (error != null && error.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                error,
+                style: context.text.bodyMedium!.copyWith(color: AppColors.red),
+              ),
+            ],
+            const SizedBox(height: AppSpacing.md),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -203,6 +242,11 @@ class _DraftsPageState extends State<DraftsPage> {
                   FilledButton.tonal(
                     onPressed: () => retry(localId),
                     child: const Text('Retry'),
+                  )
+                else if (failure != null)
+                  FilledButton.tonal(
+                    onPressed: () => OutboxSync.instance.wake(),
+                    child: const Text('Retry now'),
                   ),
                 if (synced)
                   OutlinedButton.icon(
@@ -244,23 +288,26 @@ class _DraftsPageState extends State<DraftsPage> {
           ),
         ],
       ),
-      body: isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : drafts.isEmpty
-              ? const EmptyStateView(
-                  icon: Icons.cloud_done_outlined,
-                  title: 'Nothing queued',
-                  body: 'Drafts you save without a connection wait here '
-                      'until they sync.',
-                )
-              : RefreshIndicator(
-                  onRefresh: fetchDrafts,
-                  child: ListView.builder(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: drafts.length,
-                    itemBuilder: (context, index) => buildDraftTile(drafts[index]),
-                  ),
-                ),
+      body: AnimatedSwitcher(
+        duration: AppMotion.medium,
+        switchInCurve: AppMotion.curve,
+        switchOutCurve: AppMotion.curve,
+        child: isLoading
+            ? const SkeletonList(semanticLabel: 'Loading drafts')
+            : drafts.isEmpty
+            ? const EmptyStateView(
+                icon: Icons.cloud_done_outlined,
+                title: 'Nothing queued',
+                body:
+                    'Drafts you save without a connection wait here '
+                    'until they sync.',
+              )
+            : ListView.builder(
+                padding: const EdgeInsets.all(AppSpacing.lg),
+                itemCount: drafts.length,
+                itemBuilder: (context, index) => buildDraftTile(drafts[index]),
+              ),
+      ),
     );
   }
 }

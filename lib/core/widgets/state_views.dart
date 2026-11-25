@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../services/connectivity_service.dart';
 import '../theme/app_colors.dart';
-import '../theme/app_text_styles.dart';
 
 /// The placeholder a screen shows instead of its content: a failed load, or
 /// a load that succeeded and found nothing.
@@ -41,12 +41,12 @@ class ErrorStateView extends StatelessWidget {
       valueListenable: isOnline,
       builder: (context, online, _) => _StatePanel(
         icon: online ? Icons.error_outline_rounded : Icons.cloud_off_rounded,
-        tint: online ? AppColors.red : AppColors.navy3,
+        tint: online ? AppColors.red : context.colors.navy3,
         title: online ? "That didn't load" : "You're offline",
         body: online
             ? message
             : "This screen hasn't been saved to this device yet, so there's "
-                'nothing to show until you have a connection.',
+                  'nothing to show until you have a connection.',
         actionLabel: onRetry == null ? null : retryLabel,
         actionIcon: Icons.refresh_rounded,
         onAction: onRetry,
@@ -78,7 +78,7 @@ class EmptyStateView extends StatelessWidget {
   Widget build(BuildContext context) {
     return _StatePanel(
       icon: icon,
-      tint: AppColors.slate,
+      tint: context.colors.slate,
       title: title,
       body: body,
       actionLabel: onRetry == null ? null : retryLabel,
@@ -114,18 +114,18 @@ class _StatePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(AppSpacing.xxl),
+        padding: const EdgeInsets.all(AppSpacing.xl),
         child: Container(
           constraints: const BoxConstraints(maxWidth: 360),
           padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.xxl,
-            vertical: AppSpacing.xxxl,
+            horizontal: AppSpacing.xl,
+            vertical: AppSpacing.xxl,
           ),
           decoration: BoxDecoration(
-            color: AppColors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.border),
-            boxShadow: AppColors.softShadow,
+            color: context.colors.card,
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+            border: Border.all(color: context.colors.border),
+            boxShadow: context.colors.softShadow,
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -144,18 +144,20 @@ class _StatePanel extends StatelessWidget {
               Text(
                 title,
                 textAlign: TextAlign.center,
-                style: AppTextStyles.headingMedium,
+                style: context.text.titleMedium!.copyWith(
+                  color: context.colors.text,
+                ),
               ),
               if (body != null && body!.isNotEmpty) ...[
                 const SizedBox(height: AppSpacing.sm),
                 Text(
                   body!,
                   textAlign: TextAlign.center,
-                  style: AppTextStyles.caption,
+                  style: context.text.bodySmall!.copyWith(height: 1.5),
                 ),
               ],
               if (actionLabel != null && onAction != null) ...[
-                const SizedBox(height: AppSpacing.xl),
+                const SizedBox(height: AppSpacing.lg),
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(

@@ -47,5 +47,9 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 
-# Bundled Whisper model (~148 MB) - copy from ConstructionHub/assets/models
+# The speech model used to be a ~148 MB ggml-base.en.bin that was too big to
+# commit, so a fresh clone had to copy it in by hand before dictation worked.
+# Its replacement (assets/models/whistle.cact, 16.9 MB) is committed, so
+# there is no setup step any more. This rule only keeps a stray .bin out.
 /assets/models/*.bin
+node_modules/

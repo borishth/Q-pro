@@ -2,32 +2,33 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:q_pro/core/widgets/app_card.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
+import 'package:geolocator/geolocator.dart';
+
 import '../../../core/network/session.dart';
+import '../../../core/services/place_service.dart';
 import '../../../core/storage/outbox_sync.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/floating_bottom_nav_bar.dart';
 import '../../../core/widgets/scale_button.dart';
-import '../../../core/widgets/user_avatar.dart';
 import '../../auth/models/me.dart';
 import '../../drafts/presentation/drafts_page.dart';
 import '../../inbox/presentation/inbox_page.dart';
 import '../../notifications/notification_center.dart';
 import '../../notifications/presentation/notifications_page.dart';
-import '../../profile/presentation/profile_page.dart';
+import '../../profile/presentation/profile_drawer.dart';
 import '../../projects/presentation/projects_page.dart';
+import 'home_project_analytics.dart';
 
 // ---------------- DASHBOARD SCREEN ----------------
 
 class DashboardPage extends StatefulWidget {
   final String username;
 
-  const DashboardPage({
-    super.key,
-    required this.username,
-  });
+  const DashboardPage({super.key, required this.username});
 
   @override
   State<DashboardPage> createState() => _DashboardPageState();
@@ -37,6 +38,7 @@ class _DashboardPageState extends State<DashboardPage>
     with WidgetsBindingObserver {
   Me? me;
 
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   late Timer _timer;
   final ScrollController _scrollController = ScrollController();
   DateTime _now = DateTime.now();
@@ -46,6 +48,7 @@ class _DashboardPageState extends State<DashboardPage>
   void initState() {
     super.initState();
     loadMe();
+    PlaceService.instance.refresh();
     WidgetsBinding.instance.addObserver(this);
     NotificationCenter.instance.startPolling();
     _scrollController.addListener(_onScroll);
@@ -71,6 +74,8 @@ class _DashboardPageState extends State<DashboardPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       NotificationCenter.instance.startPolling();
+      // Back from settings (location just turned on) or after a while away.
+      PlaceService.instance.refresh();
     } else if (state == AppLifecycleState.paused) {
       NotificationCenter.instance.stopPolling();
     }
@@ -83,23 +88,20 @@ class _DashboardPageState extends State<DashboardPage>
     }
   }
 
+  /// Loads the signed-in user's name and role. A failure keeps whatever is
+  /// showing (the name from sign-in); the Projects screen reports real
+  /// auth problems.
   Future<void> loadMe() async {
     try {
       final loaded = await infrive.me();
       if (!mounted) return;
-      setState(() {
-        me = loaded;
-      });
-    } catch (_) {
-      // Keep showing the cached username from login; the Projects screen
-      // will surface any real auth problem.
-    }
+      setState(() => me = loaded);
+    } catch (_) {}
   }
 
   Future<void> openNotifications() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const NotificationsPage()),
-    );
+    await Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => const NotificationsPage()));
     NotificationCenter.instance.refresh();
   }
 
@@ -107,55 +109,35 @@ class _DashboardPageState extends State<DashboardPage>
   /// submitting a form — lands back here, so re-check on return instead of
   /// waiting out the poll interval.
   Future<void> _pushAndRefresh(Widget page) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => page),
-    );
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
     NotificationCenter.instance.refresh();
   }
 
-  void openProfile() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => ProfilePage(me: me, username: widget.username)),
-    );
-  }
+  void openProfile() => _scaffoldKey.currentState?.openDrawer();
 
   void _comingSoon(String feature) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          '$feature screen is coming next.',
-          style: GoogleFonts.sora(fontSize: 13, fontWeight: FontWeight.w600),
-        ),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('$feature screen is coming next.')));
   }
 
-  String get _displayName => me?.fullName.isNotEmpty == true ? me!.fullName : widget.username;
+  String get _displayName =>
+      me?.fullName.isNotEmpty == true ? me!.fullName : widget.username;
 
   String get _formattedTime => DateFormat('h:mm a').format(_now);
-  String get _formattedDate => DateFormat('EEE, MMM d').format(_now).toUpperCase();
   String get _formattedFullDate => DateFormat('EEEE, d MMMM yyyy').format(_now);
 
   void _handleNavTap(int index) {
     switch (index) {
       case 0:
-        _comingSoon('Analytics');
-        break;
-      case 1:
         _comingSoon('Calendar');
         break;
-      case 2:
+      case 1:
         // Already home.
         break;
-      case 3:
-        Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const DraftsPage()),
-        );
-        break;
-      case 4:
-        openProfile();
+      case 2:
+        Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => const DraftsPage()));
         break;
     }
   }
@@ -163,14 +145,24 @@ class _DashboardPageState extends State<DashboardPage>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      key: _scaffoldKey,
       extendBody: true,
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: context.colors.background,
+      // Profile menu: Material's drawer (slide, scrim, drag and back are
+      // all handled by the Scaffold). Opened by the ☰ or a swipe from the
+      // left edge.
+      drawer: ProfileDrawer(me: me, username: widget.username),
+      drawerScrimColor: context.colors.navy.withValues(alpha: 0.42),
+      drawerEdgeDragWidth: 28,
       body: Stack(
         children: [
           RefreshIndicator(
-            onRefresh: loadMe,
-            color: AppColors.navy,
-            backgroundColor: AppColors.white,
+            onRefresh: () => Future.wait([
+              loadMe(),
+              PlaceService.instance.refresh(force: true),
+            ]),
+            color: context.colors.ink,
+            backgroundColor: context.colors.card,
             child: SingleChildScrollView(
               controller: _scrollController,
               physics: const AlwaysScrollableScrollPhysics(),
@@ -179,7 +171,11 @@ class _DashboardPageState extends State<DashboardPage>
                 children: [
                   _buildHeroHeader(context),
                   _buildQuickActionGrid(context),
-                  const SizedBox(height: 120),
+                  SizedBox(
+                    height:
+                        AppSizes.floatingBarClearance +
+                        MediaQuery.of(context).padding.bottom,
+                  ),
                 ],
               ),
             ),
@@ -188,9 +184,9 @@ class _DashboardPageState extends State<DashboardPage>
         ],
       ),
       bottomNavigationBar: FloatingBottomNavBar(
-        currentIndex: 2,
+        currentIndex: 1,
         onTap: _handleNavTap,
-        badges: {3: OutboxSync.instance.pendingCount},
+        badges: {2: OutboxSync.instance.pendingCount},
       ),
     );
   }
@@ -207,28 +203,40 @@ class _DashboardPageState extends State<DashboardPage>
     }
 
     return AnimatedPositioned(
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.fastOutSlowIn,
+      duration: AppMotion.slow,
+      curve: AppMotion.curve,
       top: _showStickyHeader ? 0 : -140,
       left: 0,
       right: 0,
       child: AnimatedOpacity(
-        duration: const Duration(milliseconds: 250),
+        duration: AppMotion.medium,
         opacity: _showStickyHeader ? 1.0 : 0.0,
         child: ClipRRect(
-          borderRadius: const BorderRadius.vertical(bottom: Radius.circular(32)),
+          borderRadius: const BorderRadius.vertical(
+            bottom: Radius.circular(AppRadius.xl),
+          ),
           child: Stack(
             children: [
+              // The site photo moved to the welcome screen; the header keeps
+              // its shape on a soft brand gradient instead.
               Positioned.fill(
-                child: Image.asset('assets/images/background.jpeg', fit: BoxFit.cover),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: context.colors.headerSurface,
+                  ),
+                ),
               ),
               BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 0, sigmaY: 0),
                 child: Container(
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.05),
-                    borderRadius: const BorderRadius.vertical(bottom: Radius.circular(32)),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+                    color: AppColors.white.withValues(alpha: 0.05),
+                    borderRadius: const BorderRadius.vertical(
+                      bottom: Radius.circular(AppRadius.xl),
+                    ),
+                    border: Border.all(
+                      color: AppColors.white.withValues(alpha: 0.35),
+                    ),
                     boxShadow: [
                       BoxShadow(
                         color: Colors.black.withValues(alpha: 0.08),
@@ -239,10 +247,10 @@ class _DashboardPageState extends State<DashboardPage>
                   ),
                   child: Padding(
                     padding: EdgeInsets.fromLTRB(
-                      24,
+                      AppSpacing.xl,
                       MediaQuery.of(context).padding.top + 10,
-                      24,
-                      16,
+                      AppSpacing.xl,
+                      AppSpacing.lg,
                     ),
                     child: Center(
                       child: Column(
@@ -250,20 +258,18 @@ class _DashboardPageState extends State<DashboardPage>
                         children: [
                           Text(
                             greeting,
-                            style: GoogleFonts.ibmPlexMono(
-                              fontSize: 10,
+                            style: context.mono.labelMedium!.copyWith(
                               fontWeight: FontWeight.w800,
-                              color: const Color(0xFFD97706),
+                              color: context.colors.headerAccentText,
                               letterSpacing: 1.5,
                             ),
                           ),
                           const SizedBox(height: 2),
                           Text(
                             _displayName,
-                            style: GoogleFonts.sora(
-                              fontSize: 16,
+                            style: context.text.titleMedium!.copyWith(
                               fontWeight: FontWeight.w800,
-                              color: const Color(0xFF0F172A),
+                              color: context.colors.heading,
                               letterSpacing: -0.3,
                             ),
                           ),
@@ -281,32 +287,32 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   Widget _buildHeroHeader(BuildContext context) {
-    final initials = _displayName
-        .split(' ')
-        .where((e) => e.isNotEmpty)
-        .map((e) => e[0])
-        .take(2)
-        .join()
-        .toUpperCase();
-
-    final screenHeight = MediaQuery.of(context).size.height;
     final paddingTop = MediaQuery.of(context).padding.top;
 
     return ClipRRect(
-      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(36)),
+      borderRadius: const BorderRadius.vertical(
+        bottom: Radius.circular(AppRadius.xl),
+      ),
       child: Stack(
         children: [
+          // The site photo moved to the welcome screen; the header keeps
+          // its shape on a soft brand gradient instead.
           Positioned.fill(
-            child: Image.asset('assets/images/background.jpeg', fit: BoxFit.cover),
+            child: DecoratedBox(
+              decoration: BoxDecoration(color: context.colors.headerSurface),
+            ),
           ),
           BackdropFilter(
             filter: ImageFilter.blur(sigmaX: 0, sigmaY: 0),
             child: Container(
-              constraints: BoxConstraints(minHeight: screenHeight + 60),
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.05),
-                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(36)),
-                border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+                color: AppColors.white.withValues(alpha: 0.05),
+                borderRadius: const BorderRadius.vertical(
+                  bottom: Radius.circular(AppRadius.xl),
+                ),
+                border: Border.all(
+                  color: AppColors.white.withValues(alpha: 0.35),
+                ),
                 boxShadow: [
                   BoxShadow(
                     color: Colors.black.withValues(alpha: 0.08),
@@ -316,7 +322,12 @@ class _DashboardPageState extends State<DashboardPage>
                 ],
               ),
               child: Padding(
-                padding: EdgeInsets.fromLTRB(20, paddingTop + 20, 20, 24),
+                padding: EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  paddingTop + 20,
+                  AppSpacing.lg,
+                  AppSpacing.xl,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
@@ -324,9 +335,14 @@ class _DashboardPageState extends State<DashboardPage>
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        ScaleButton(
-                          onTap: openProfile,
-                          child: UserAvatar(radius: 20, initials: initials),
+                        Semantics(
+                          button: true,
+                          label: 'Open menu',
+                          excludeSemantics: true,
+                          child: ScaleButton(
+                            onTap: openProfile,
+                            child: const _ProfileMenuButton(),
+                          ),
                         ),
                         ScaleButton(
                           onTap: openNotifications,
@@ -334,106 +350,31 @@ class _DashboardPageState extends State<DashboardPage>
                         ),
                       ],
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: AppSpacing.lg),
                     Text(
                       'WELCOME BACK,',
-                      style: GoogleFonts.ibmPlexMono(
-                        fontSize: 11,
+                      style: context.mono.labelLarge!.copyWith(
                         fontWeight: FontWeight.w700,
-                        color: const Color(0xFF64748B),
+                        color: context.colors.headerAccentText,
                         letterSpacing: 1.5,
                       ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: AppSpacing.xs),
                     Text(
                       _displayName,
-                      style: GoogleFonts.sora(
-                        fontSize: 24,
+                      style: context.text.headlineMedium!.copyWith(
                         fontWeight: FontWeight.w800,
-                        color: const Color(0xFF0F172A),
+                        color: context.colors.heading,
                         letterSpacing: -0.5,
                       ),
                     ),
-                    const SizedBox(height: 14),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.45),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: Colors.white.withValues(alpha: 0.7)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFF10B981),
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            _formattedTime,
-                            style: GoogleFonts.sora(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: const Color(0xFF0F172A),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Container(width: 1, height: 12, color: const Color(0xFFCBD5E1)),
-                          const SizedBox(width: 10),
-                          const Icon(
-                            Icons.calendar_today_outlined,
-                            size: 12,
-                            color: Color(0xFF64748B),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            _formattedDate,
-                            style: GoogleFonts.ibmPlexMono(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: const Color(0xFF475569),
-                            ),
-                          ),
-                        ],
-                      ),
+                    const SizedBox(height: AppSpacing.lg),
+                    _buildLiveInfoCard(),
+                    // Analytics sits in the header box, right after the
+                    // moving time / date / place line.
+                    HomeProjectAnalytics(
+                      padding: const EdgeInsets.only(top: AppSpacing.xl),
                     ),
-                    const SizedBox(height: 20),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.35),
-                        borderRadius: BorderRadius.circular(30),
-                        border: Border.all(color: Colors.white.withValues(alpha: 0.6)),
-                      ),
-                      child: Row(
-                        children: [
-                          const Text('🌤️', style: TextStyle(fontSize: 12)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: ClipRRect(
-                              child: _MarqueeText(
-                                text:
-                                    'TODAY: 28°C • SUNNY & CLEAR • GUWAHATI, INDIA • $_formattedFullDate • $_formattedTime',
-                                style: GoogleFonts.ibmPlexMono(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  color: const Color(0xFF334155),
-                                  letterSpacing: 0.5,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    _buildPlatformOverviewCard(),
                   ],
                 ),
               ),
@@ -444,159 +385,176 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  Widget _buildPlatformOverviewCard() {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(20),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.35),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.6), width: 1.2),
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0xFF0F172A).withValues(alpha: 0.08),
-                blurRadius: 24,
-                offset: const Offset(0, 8),
-              ),
-              BoxShadow(
-                color: const Color(0xFFFF6B00).withValues(alpha: 0.05),
-                blurRadius: 12,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFFF7ED),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: const Color(0xFFFFEDD5)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: const BoxDecoration(
-                            color: Color(0xFFFF6B00),
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'ENTERPRISE QC PLATFORM',
-                          style: GoogleFonts.ibmPlexMono(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w700,
-                            color: const Color(0xFFC2410C),
-                            letterSpacing: 1.2,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Icon(Icons.verified_user_outlined, size: 16, color: Color(0xFF64748B)),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: 'Q-Pro',
-                      style: GoogleFonts.sora(fontWeight: FontWeight.w800, color: const Color(0xFF0F172A)),
-                    ),
-                    const TextSpan(text: ' is an '),
-                    TextSpan(
-                      text: 'enterprise quality management & inspection platform',
-                      style: GoogleFonts.sora(fontWeight: FontWeight.w700, color: const Color(0xFF0F172A)),
-                    ),
-                    const TextSpan(
-                      text: ' designed to digitize field inspections and quality assurance workflows. It enables inspectors, engineers, and project managers to complete ',
-                    ),
-                    TextSpan(
-                      text: 'structured inspection checklists',
-                      style: GoogleFonts.sora(fontWeight: FontWeight.w700, color: const Color(0xFF0F172A)),
-                    ),
-                    const TextSpan(text: ', capture '),
-                    TextSpan(
-                      text: 'photographic evidence',
-                      style: GoogleFonts.sora(fontWeight: FontWeight.w700, color: const Color(0xFF0F172A)),
-                    ),
-                    const TextSpan(text: ', and monitor project quality in '),
-                    TextSpan(
-                      text: 'real time',
-                      style: GoogleFonts.sora(fontWeight: FontWeight.w700, color: const Color(0xFF0284C7)),
-                    ),
-                    const TextSpan(text: '. By replacing paper-based inspections with a '),
-                    TextSpan(
-                      text: 'centralized digital system',
-                      style: GoogleFonts.sora(fontWeight: FontWeight.w700, color: const Color(0xFF0F172A)),
-                    ),
-                    const TextSpan(
-                      text: ', Q-pro improves accuracy, traceability, collaboration, and reporting across construction projects.',
-                    ),
-                  ],
-                ),
-                style: GoogleFonts.sora(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w500,
-                  color: const Color(0xFF1E293B),
-                  height: 1.6,
-                  letterSpacing: -0.1,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  _buildOverviewTag(Icons.fact_check_outlined, 'Digital Checklists'),
-                  _buildOverviewTag(Icons.camera_alt_outlined, 'Photo Evidence'),
-                  _buildOverviewTag(Icons.analytics_outlined, 'Real-time QA'),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
+  /// Time, date and place in one plain card, with the moving line
+  /// underneath.
+  Widget _buildLiveInfoCard() {
+    final muted = context.text.bodySmall!.copyWith(
+      fontWeight: FontWeight.w500,
+      color: context.colors.muted,
     );
-  }
-
-  Widget _buildOverviewTag(IconData icon, String label) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.6)),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.lg,
+        AppSpacing.lg,
+        AppSpacing.md,
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+      decoration: BoxDecoration(
+        color: context.colors.card.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Icon(icon, size: 12, color: const Color(0xFF0284C7)),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: GoogleFonts.sora(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w600,
-              color: const Color(0xFF334155),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Semantics(
+                  label: 'Time $_formattedTime, $_formattedFullDate',
+                  excludeSemantics: true,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _formattedTime,
+                        style: context.text.headlineMedium!.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: context.colors.ink,
+                          letterSpacing: -0.5,
+                        ),
+                      ),
+                      Text(
+                        _formattedFullDate,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: muted,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.md),
+              _buildPlace(muted),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Divider(height: 1, thickness: 1, color: context.colors.border),
+          const SizedBox(height: AppSpacing.sm),
+          SizedBox(
+            height: 16,
+            child: ClipRect(
+              child: ValueListenableBuilder<PlaceState>(
+                valueListenable: PlaceService.instance.state,
+                builder: (context, place, _) => _MarqueeText(
+                  text:
+                      'Today: ${place.label != null ? '${place.label} • ' : ''}'
+                      '$_formattedFullDate • $_formattedTime',
+                  style: context.text.labelLarge!.copyWith(
+                    fontWeight: FontWeight.w500,
+                    color: context.colors.muted,
+                  ),
+                ),
+              ),
             ),
           ),
         ],
       ),
     );
+  }
+
+  /// Where the phone is, named by the phone itself (see [PlaceService]):
+  /// the town in bold, the state under it. When there is no place, says
+  /// what's in the way; tapping opens the right settings and tries again.
+  Widget _buildPlace(TextStyle muted) {
+    return ValueListenableBuilder<PlaceState>(
+      valueListenable: PlaceService.instance.state,
+      builder: (context, state, _) {
+        final problem = state.problem;
+        final canFix = !state.hasPlace && problem != null && !state.loading;
+        final String main;
+        final String? sub;
+        final IconData icon;
+        if (state.hasPlace) {
+          main = state.city ?? state.region!;
+          sub = state.city != null ? state.region : null;
+          icon = Icons.place_outlined;
+        } else if (state.loading) {
+          // Still reading the location: show nothing rather than a
+          // "Locating…" placeholder; the place appears once it's known.
+          return const SizedBox.shrink();
+        } else {
+          main = (problem ?? PlaceProblem.unavailable).label;
+          sub = null;
+          icon = Icons.location_off_outlined;
+        }
+
+        return Semantics(
+          button: canFix,
+          label: state.hasPlace ? 'You are in ${state.label}' : main,
+          excludeSemantics: true,
+          child: GestureDetector(
+            onTap: canFix ? () => _fixPlace(problem) : null,
+            behavior: HitTestBehavior.opaque,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 160),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        icon,
+                        size: 18,
+                        color: canFix
+                            ? context.colors.orange2
+                            : context.colors.orange,
+                      ),
+                      const SizedBox(width: AppSpacing.xs),
+                      Flexible(
+                        child: Text(
+                          main,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.text.titleSmall!.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: canFix
+                                ? context.colors.orange2
+                                : context.colors.ink,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (sub != null)
+                    Text(
+                      sub,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: muted,
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _fixPlace(PlaceProblem problem) async {
+    switch (problem) {
+      case PlaceProblem.locationOff:
+        await Geolocator.openLocationSettings();
+      case PlaceProblem.permissionDeniedForever:
+        await Geolocator.openAppSettings();
+      case PlaceProblem.permissionDenied:
+      case PlaceProblem.unavailable:
+        break; // trying again asks for permission / reads again
+    }
+    await PlaceService.instance.refresh(force: true);
   }
 
   /// Bell in the header: *what happened* to the user's submissions.
@@ -611,18 +569,20 @@ class _DashboardPageState extends State<DashboardPage>
           clipBehavior: Clip.none,
           children: [
             Container(
-              padding: const EdgeInsets.all(10),
+              padding: const EdgeInsets.all(AppSpacing.sm),
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.45),
+                color: context.colors.card.withValues(alpha: 0.45),
                 shape: BoxShape.circle,
-                border: Border.all(color: Colors.white.withValues(alpha: 0.7)),
+                border: Border.all(
+                  color: context.colors.card.withValues(alpha: 0.7),
+                ),
               ),
               child: Icon(
                 unread > 0
                     ? Icons.notifications_active_rounded
                     : Icons.notifications_none_rounded,
                 size: 20,
-                color: const Color(0xFF0F172A),
+                color: context.colors.heading,
               ),
             ),
             if (unread > 0)
@@ -630,20 +590,22 @@ class _DashboardPageState extends State<DashboardPage>
                 top: -2,
                 right: -2,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.xs,
+                    vertical: 2,
+                  ),
                   constraints: const BoxConstraints(minWidth: 18),
                   decoration: BoxDecoration(
-                    color: AppColors.orange,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.white, width: 1.5),
+                    color: context.colors.orange,
+                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                    border: Border.all(color: AppColors.white, width: 1.5),
                   ),
                   child: Text(
                     unread > 99 ? '99+' : '$unread',
                     textAlign: TextAlign.center,
-                    style: GoogleFonts.sora(
-                      fontSize: 10,
+                    style: context.text.labelMedium!.copyWith(
                       fontWeight: FontWeight.w800,
-                      color: Colors.white,
+                      color: context.colors.onAccent,
                       height: 1.2,
                     ),
                   ),
@@ -656,7 +618,7 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   // Mirrors the real destinations this app has today (Projects, Inbox,
-  // Drafts, Profile) plus a still-placeholder module (Forms).
+  // Drafts, Profile) plus a module not built yet (Forms).
   // Log Out lives on the Profile screen now, not as its own tile here.
   Widget _buildQuickActionGrid(BuildContext context) {
     final actions = [
@@ -664,17 +626,17 @@ class _DashboardPageState extends State<DashboardPage>
         title: 'My Dashboard',
         subtitle: 'View projects from ',
         icon: Icons.folder_outlined,
-        color: const Color(0xFF2563EB),
+        color: AppColors.info,
         gradient: AppColors.gradientBlue,
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const ProjectsPage()),
-        ),
+        onTap: () =>
+            Navigator.of(context)
+                .push(MaterialPageRoute(builder: (_) => const ProjectsPage())),
       ),
       _QuickActionData(
         title: 'Inbox',
         subtitle: 'Submissions waiting on you',
         icon: Icons.inbox_outlined,
-        color: const Color(0xFF0284C7),
+        color: AppColors.sky,
         gradient: AppColors.gradientBlue,
         onTap: () => _pushAndRefresh(const InboxPage()),
       ),
@@ -682,99 +644,50 @@ class _DashboardPageState extends State<DashboardPage>
         title: 'Forms',
         subtitle: 'Access your forms',
         icon: Icons.description_outlined,
-        color: const Color(0xFF7C3AED),
+        color: AppColors.formAccent,
         gradient: AppColors.gradientPurple,
         onTap: () => _comingSoon('Forms'),
       ),
     ];
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.xl,
+        AppSpacing.lg,
+        0,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             'Your Workspace',
-            style: GoogleFonts.sora(
-              fontSize: 18,
+            style: context.text.titleMedium!.copyWith(
               fontWeight: FontWeight.w800,
-              color: const Color(0xFF0F172A),
+              color: context.colors.heading,
             ),
           ),
-          const SizedBox(height: 14),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: actions.length,
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              crossAxisSpacing: 14,
-              mainAxisSpacing: 14,
-              childAspectRatio: 1.18,
+          const SizedBox(height: AppSpacing.lg),
+          // Rows of two tiles that take their height from their content,
+          // so nothing is clipped on a narrow phone or with large text.
+          for (var row = 0; row < actions.length; row += 2) ...[
+            if (row > 0) const SizedBox(height: AppSpacing.md),
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = row; i < row + 2; i++) ...[
+                    if (i > row) const SizedBox(width: AppSpacing.md),
+                    Expanded(
+                      child: i < actions.length
+                          ? _WorkspaceTile(action: actions[i])
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ],
+              ),
             ),
-            itemBuilder: (context, index) {
-              final action = actions[index];
-              return ScaleButton(
-                onTap: action.onTap,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.85),
-                    borderRadius: BorderRadius.circular(28),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.9), width: 1.5),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.03),
-                        blurRadius: 20,
-                        offset: const Offset(0, 6),
-                      ),
-                      ...AppColors.glowSubtle(action.color),
-                    ],
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: action.gradient,
-                          ),
-                          shape: BoxShape.circle,
-                          boxShadow: AppColors.glowMedium(action.color),
-                        ),
-                        child: Icon(action.icon, color: Colors.white, size: 24),
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        action.title,
-                        textAlign: TextAlign.center,
-                        style: GoogleFonts.sora(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: const Color(0xFF0F172A),
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        action.subtitle,
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.sora(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w500,
-                          color: const Color(0xFF64748B),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
+          ],
         ],
       ),
     );
@@ -862,4 +775,133 @@ class _QuickActionData {
     required this.gradient,
     required this.onTap,
   });
+}
+
+/// The menu button at the top-left of the header: a profile avatar
+/// (person icon) with a small ☰ badge over its bottom-left corner, so it
+/// reads as "your profile + menu".
+class _ProfileMenuButton extends StatelessWidget {
+  const _ProfileMenuButton();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 46,
+      height: 46,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          // Big circle: the profile avatar.
+          Container(
+            width: 46,
+            height: 46,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: context.colors.card.withValues(alpha: 0.6),
+              border: Border.all(
+                color: context.colors.card.withValues(alpha: 0.9),
+                width: 1.5,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: context.colors.navy.withValues(alpha: 0.08),
+                  blurRadius: 10,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Icon(
+              Icons.person_outline_rounded,
+              size: 26,
+              color: context.colors.heading,
+            ),
+          ),
+          // Small badge: the ☰ menu icon, overlapping the corner.
+          Positioned(
+            left: -3,
+            bottom: -3,
+            child: Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: context.colors.card,
+                border: Border.all(color: context.colors.border),
+                boxShadow: [
+                  BoxShadow(
+                    color: context.colors.navy.withValues(alpha: 0.15),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Icon(
+                Icons.menu_rounded,
+                size: 14,
+                color: context.colors.ink,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One "Your Workspace" tile: a gradient icon, a title and a short subtitle.
+class _WorkspaceTile extends StatelessWidget {
+  const _WorkspaceTile({required this.action});
+
+  final _QuickActionData action;
+
+  @override
+  Widget build(BuildContext context) {
+    return AppCard(
+      onTap: action.onTap,
+      color: context.colors.card.withValues(alpha: 0.85),
+      borderColor: context.colors.card.withValues(alpha: 0.9),
+      shadow: [
+        ...context.colors.softShadow,
+        ...AppColors.glowSubtle(action.color),
+      ],
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(AppSpacing.md),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: action.gradient,
+              ),
+              shape: BoxShape.circle,
+              boxShadow: AppColors.glowMedium(action.color),
+            ),
+            child: Icon(action.icon, color: AppColors.white, size: 24),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            action.title,
+            textAlign: TextAlign.center,
+            style: context.text.bodyMedium!.copyWith(
+              fontWeight: FontWeight.w700,
+              color: context.colors.heading,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            action.subtitle,
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: context.text.labelMedium!.copyWith(
+              fontWeight: FontWeight.w500,
+              color: context.colors.subtle,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

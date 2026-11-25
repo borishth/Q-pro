@@ -21,7 +21,7 @@ void main() {
   ) async {
     await tester.pumpWidget(const QProApp(startLoggedIn: false));
 
-    expect(find.text('Q-Pro'), findsOneWidget);
+    expect(find.text('Q-Pro Version v1.0'), findsOneWidget);
     expect(find.text('Welcome back'), findsOneWidget);
     expect(find.text('Log In'), findsOneWidget);
   });

@@ -8,6 +8,12 @@ class Project {
   final String endDate;
   final bool isActive;
 
+  /// Site location, e.g. "Guwahati, Assam". Optional: hidden when absent.
+  final String? location;
+
+  /// Short description of the project. Optional: hidden when absent.
+  final String? description;
+
   const Project({
     required this.name,
     required this.projectName,
@@ -17,6 +23,8 @@ class Project {
     required this.startDate,
     required this.endDate,
     required this.isActive,
+    this.location,
+    this.description,
   });
 
   factory Project.fromJson(Map<String, dynamic> json) {
@@ -29,6 +37,13 @@ class Project {
       startDate: json['start_date']?.toString() ?? '',
       endDate: json['end_date']?.toString() ?? '',
       isActive: json['is_active'] == 1 || json['is_active'] == true,
+      location: _nonEmpty(json['location']),
+      description: _nonEmpty(json['description']),
     );
+  }
+
+  static String? _nonEmpty(dynamic v) {
+    final s = v?.toString().trim();
+    return (s == null || s.isEmpty) ? null : s;
   }
 }

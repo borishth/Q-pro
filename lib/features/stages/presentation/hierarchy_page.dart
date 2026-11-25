@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:q_pro/core/widgets/skeleton.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../../../core/network/app_errors.dart';
 import '../../../core/network/session.dart';
@@ -48,9 +49,7 @@ class _HierarchyPageState extends State<HierarchyPage> {
 
     try {
       final loaded = await infrive.getHierarchy(widget.project.name);
-
       if (!mounted) return;
-
       setState(() {
         nodes = loaded.nodes;
         isShowingCachedData = false;
@@ -90,6 +89,7 @@ class _HierarchyPageState extends State<HierarchyPage> {
         builder: (_) => StagePage(
           stageId: node.id,
           stageName: node.name,
+          projectId: widget.project.name,
           children: node.children,
           canAccessOwnContent: node.isReachable,
         ),
@@ -100,11 +100,11 @@ class _HierarchyPageState extends State<HierarchyPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.light,
+      backgroundColor: context.colors.light,
       body: Column(
         children: [
           Container(
-            color: AppColors.navy,
+            color: context.colors.navy,
             child: Column(
               children: [
                 SizedBox(height: MediaQuery.of(context).padding.top + 8),
@@ -117,7 +117,7 @@ class _HierarchyPageState extends State<HierarchyPage> {
                       width: 36,
                       height: 36,
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.12),
+                        color: AppColors.white.withValues(alpha: 0.12),
                         shape: BoxShape.circle,
                       ),
                       child: const Icon(
@@ -131,51 +131,61 @@ class _HierarchyPageState extends State<HierarchyPage> {
               ],
             ),
           ),
-          if (isShowingCachedData) cachedDataBanner(),
+          if (isShowingCachedData) cachedDataBanner(context),
           Expanded(
-            child: isLoading
-                ? const Center(child: CircularProgressIndicator(color: AppColors.navy))
-                : errorMessage != null
-                    ? ErrorStateView(
-                        message: errorMessage!,
-                        onRetry: fetchHierarchy,
-                      )
-                    : nodes.isEmpty
-                        ? Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Text(
-                                'You have no access to any stage yet.\nAsk your project admin.',
-                                textAlign: TextAlign.center,
-                                style: GoogleFonts.sora(fontSize: 13, color: AppColors.muted),
+            child: AnimatedSwitcher(
+              duration: AppMotion.medium,
+              switchInCurve: AppMotion.curve,
+              switchOutCurve: AppMotion.curve,
+              child: isLoading
+                  ? const SkeletonList(semanticLabel: 'Loading folders')
+                  : errorMessage != null
+                  ? ErrorStateView(
+                      message: errorMessage!,
+                      onRetry: fetchHierarchy,
+                    )
+                  : nodes.isEmpty
+                  ? const EmptyStateView(
+                      icon: Icons.lock_outline_rounded,
+                      title: 'You have no access to any stage yet',
+                      body: 'Ask your project admin.',
+                    )
+                  : RefreshIndicator(
+                      color: context.colors.ink,
+                      backgroundColor: context.colors.card,
+                      onRefresh: fetchHierarchy,
+                      child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(
+                          AppSpacing.lg,
+                          AppSpacing.lg,
+                          AppSpacing.lg,
+                          AppSpacing.lg,
+                        ),
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(
+                              left: AppSpacing.xs,
+                              bottom: AppSpacing.sm,
+                            ),
+                            child: Text(
+                              'SUB-PHASES (${nodes.length})',
+                              style: context.text.labelLarge!.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: context.colors.muted,
+                                letterSpacing: 1.0,
                               ),
                             ),
-                          )
-                        : RefreshIndicator(
-                            color: AppColors.navy,
-                            backgroundColor: AppColors.white,
-                            onRefresh: fetchHierarchy,
-                            child: ListView(
-                              physics: const AlwaysScrollableScrollPhysics(),
-                              padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-                              children: [
-                                Padding(
-                                  padding: const EdgeInsets.only(left: 4, bottom: 8),
-                                  child: Text(
-                                    'SUB-PHASES (${nodes.length})',
-                                    style: GoogleFonts.sora(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                      color: AppColors.muted,
-                                      letterSpacing: 1.0,
-                                    ),
-                                  ),
-                                ),
-                                for (final node in nodes)
-                                  StageFolderCard(node: node, onTap: () => openStage(node)),
-                              ],
-                            ),
                           ),
+                          for (final node in nodes)
+                            StageFolderCard(
+                              node: node,
+                              onTap: () => openStage(node),
+                            ),
+                        ],
+                      ),
+                    ),
+            ),
           ),
         ],
       ),

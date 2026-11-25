@@ -44,8 +44,7 @@ class SubmissionDetail {
         form: FormPayload.fromJson(
           Map<String, dynamic>.from(json['form_payload'] as Map? ?? const {}),
         ),
-        answers:
-            Map<String, dynamic>.from(json['answers'] as Map? ?? const {}),
+        answers: Map<String, dynamic>.from(json['answers'] as Map? ?? const {}),
         editable: json['editable'] == true,
         permissions: Permissions.fromJson(
           json['permissions'] as Map<String, dynamic>?,

@@ -4,8 +4,9 @@ library;
 /// A short "Xm ago" / "Xh ago" / "Xd ago" label for a stored
 /// `updated_at` epoch-millis timestamp.
 String relativeTime(int epochMs) {
-  final diff =
-      DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(epochMs));
+  final diff = DateTime.now().difference(
+    DateTime.fromMillisecondsSinceEpoch(epochMs),
+  );
   if (diff.inMinutes < 1) return 'just now';
   if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
   if (diff.inHours < 24) return '${diff.inHours}h ago';

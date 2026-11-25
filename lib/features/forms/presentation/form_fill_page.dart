@@ -6,27 +6,34 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../core/models/permissions.dart';
 import '../../../core/network/app_errors.dart';
 import '../../../core/network/session.dart';
+import '../../../core/network/file_urls.dart';
+import '../../../core/widgets/attachment_view.dart';
 import '../../../core/services/connectivity_service.dart';
 import '../../../core/services/geo_stamp_service.dart';
 import '../../../core/services/photo_stamper.dart';
 import '../../../core/storage/outbox_db.dart';
 import '../../../core/storage/outbox_sync.dart';
 import '../../../core/theme/app_colors.dart';
+
+import 'package:q_pro/core/theme/app_theme.dart';
+import 'package:q_pro/core/widgets/app_button.dart';
+
 import '../../../core/widgets/app_nav_bar.dart';
 import '../../../core/widgets/mic_dictation_button.dart';
 import '../../../core/widgets/scale_button.dart';
 import '../../../core/widgets/state_views.dart';
+import '../models/dictation_keywords.dart';
 import '../models/field_behaviour.dart';
 import '../models/form_payload.dart';
 import '../models/question.dart';
 import '../models/submission_detail.dart';
+import 'form_section_picker.dart';
 import 'link_picker_page.dart';
 import 'signature_capture_page.dart';
 
@@ -48,7 +55,12 @@ String _absoluteFileUrl(String url) {
 bool _isAnswered(dynamic value) {
   if (value == null) return false;
   if (value is String) return value.trim().isNotEmpty;
-  if (value is List) return value.isNotEmpty;
+  // A table's rows and a multi-select's options are both lists, and a
+  // freshly added table row is a map of empty cells. Either is a shape
+  // waiting to be filled, not an answer, so look inside before counting
+  // it: the list counts once something in it does.
+  if (value is List) return value.any(_isAnswered);
+  if (value is Map) return value.values.any(_isAnswered);
   return true;
 }
 
@@ -60,20 +72,28 @@ class FormFillPage extends StatefulWidget {
   final String? formTitle;
   final String? resumeLocalId;
 
+  /// The project this fill is for. Limits which question sets are offered;
+  /// null shows only sets that are not tied to a project.
+  final String? projectId;
+
   const FormFillPage({
     super.key,
     required this.formId,
     required this.stageId,
     required this.formTitle,
+    this.projectId,
   }) : resumeLocalId = null;
 
   /// Reopens an existing local draft (from the Drafts screen) for editing
   /// — whether it's merely queued or stuck in `attention` — instead of
   /// starting a brand new one.
-  const FormFillPage.resume({super.key, required this.resumeLocalId})
-      : formId = null,
-        stageId = null,
-        formTitle = null;
+  const FormFillPage.resume({
+    super.key,
+    required this.resumeLocalId,
+    this.projectId,
+  }) : formId = null,
+       stageId = null,
+       formTitle = null;
 
   @override
   State<FormFillPage> createState() => _FormFillPageState();
@@ -92,6 +112,14 @@ class _FormFillPageState extends State<FormFillPage> {
   /// waiting on a GPS fix, so worth showing rather than looking frozen.
   final Map<String, bool> stamping = {};
   final Map<String, String> pendingUploadPaths = {};
+
+  /// Photos picked for an image question and still waiting to upload, in
+  /// the order they were added. Uploaded ones live in [answers] as a list
+  /// of links. Together they are capped at [maxPhotos].
+  final Map<String, List<String>> pendingPhotoPaths = {};
+
+  /// How many photos one image question can hold.
+  static const maxPhotos = 5;
   final ImagePicker _imagePicker = ImagePicker();
 
   /// True once this page is working against a local draft row rather than
@@ -124,6 +152,40 @@ class _FormFillPageState extends State<FormFillPage> {
   /// replaced by a note saying as much.
   bool isViewOnly = false;
 
+  /// The section (e.g. "A. DETAILS OF WORKS") whose questions are showing,
+  /// picked from the dropdown at the top right. Null means the first one.
+  /// Answers live in [answers] keyed by question id, so switching sections
+  /// never drops anything already entered.
+  String? selectedGroupId;
+
+  /// The question list, so choosing a section can start it from the top.
+  final ScrollController _listController = ScrollController();
+
+  /// The one question whose answer field is open, if any.
+  String? expandedQuestionId;
+
+  final Map<String, GlobalKey> _questionKeys = {};
+
+  /// Questions shown inside another question's card, keyed by the id of the
+  /// question their `depends_on` rule points at (e.g. a "Remarks" textarea
+  /// under the Select it depends on). Rebuilt on every build.
+  Map<String, List<Question>> _dependents = const {};
+
+  /// The last "Skip section" batch, by section id: the ids it marked, so
+  /// that section can offer Undo when the user is looking at it. Dropped
+  /// once undone or dismissed.
+  final Map<String, List<String>> sectionSkipBatches = {};
+
+  /// Questions the user has tapped Skip on, so the row can say so. Held
+  /// for this visit only: nothing is sent and nothing is saved to the
+  /// draft, because a skip is a note to the user, not an answer.
+  final Set<String> skippedQuestionIds = {};
+
+  /// The numbered questions on show, in the order they are listed. Skip
+  /// reads this to find what comes after the question being skipped.
+  /// Rebuilt on every build, alongside [_dependents].
+  List<Question> _topLevel = const [];
+
   @override
   void initState() {
     super.initState();
@@ -142,6 +204,7 @@ class _FormFillPageState extends State<FormFillPage> {
 
   @override
   void dispose() {
+    _listController.dispose();
     isOnline.removeListener(_handleConnectivityChange);
     OutboxSync.instance.pendingCount.removeListener(_handleQueueChange);
     super.dispose();
@@ -182,14 +245,25 @@ class _FormFillPageState extends State<FormFillPage> {
       return;
     }
 
-    final stillPendingUploads =
-        await OutboxDatabase.instance.pendingUploadsForDraft(current.name);
+    final stillPendingUploads = await OutboxDatabase.instance
+        .pendingUploadsForDraft(current.name);
+    final stillPendingPhotos = await OutboxDatabase.instance
+        .pendingUploadListsForDraft(current.name);
     if (!mounted) return;
 
     final completedQuestionIds = pendingUploadPaths.keys
         .where((questionId) => !stillPendingUploads.containsKey(questionId))
         .toList();
-    if (completedQuestionIds.isEmpty) return;
+    // An image question whose waiting list shrank: some photo finished (its
+    // link is now in the saved answer) or was cancelled.
+    final photoQuestionIds = pendingPhotoPaths.keys
+        .where(
+          (questionId) =>
+              (stillPendingPhotos[questionId]?.length ?? 0) <
+              pendingPhotoPaths[questionId]!.length,
+        )
+        .toList();
+    if (completedQuestionIds.isEmpty && photoQuestionIds.isEmpty) return;
 
     final syncedAnswers =
         jsonDecode(draft['answers_json'] as String) as Map<String, dynamic>;
@@ -197,6 +271,17 @@ class _FormFillPageState extends State<FormFillPage> {
     setState(() {
       for (final questionId in completedQuestionIds) {
         pendingUploadPaths.remove(questionId);
+        if (syncedAnswers.containsKey(questionId)) {
+          answers[questionId] = syncedAnswers[questionId];
+        }
+      }
+      for (final questionId in photoQuestionIds) {
+        final still = stillPendingPhotos[questionId] ?? const <String>[];
+        if (still.isEmpty) {
+          pendingPhotoPaths.remove(questionId);
+        } else {
+          pendingPhotoPaths[questionId] = [...still];
+        }
         if (syncedAnswers.containsKey(questionId)) {
           answers[questionId] = syncedAnswers[questionId];
         }
@@ -270,12 +355,17 @@ class _FormFillPageState extends State<FormFillPage> {
             'default': q.defaultValue,
           },
       ],
+      'question_sets': [
+        for (final set in form.questionSets)
+          {'id': set.id, 'title': set.title, 'projects': set.projects},
+      ],
     });
   }
 
   Future<void> _createScratchDraft() async {
-    final cached =
-        await OutboxDatabase.instance.cacheGet('form:${widget.formId!}');
+    final cached = await OutboxDatabase.instance.cacheGet(
+      'form:${widget.formId!}',
+    );
     if (!mounted) return;
 
     if (cached == null) {
@@ -336,13 +426,17 @@ class _FormFillPageState extends State<FormFillPage> {
 
     final formId = draft['form'] as String;
     final cached = await OutboxDatabase.instance.cacheGet('form:$formId');
-    final pendingUploads =
-        await OutboxDatabase.instance.pendingUploadsForDraft(localId);
+    final pendingUploads = await OutboxDatabase.instance.pendingUploadsForDraft(
+      localId,
+    );
+    final pendingLists = await OutboxDatabase.instance
+        .pendingUploadListsForDraft(localId);
     if (!mounted) return;
 
     if (cached == null) {
       setState(() {
-        errorMessage = "This form's questions aren't cached anymore, so "
+        errorMessage =
+            "This form's questions aren't cached anymore, so "
             "it can't be edited here.";
         isLoading = false;
       });
@@ -381,18 +475,118 @@ class _FormFillPageState extends State<FormFillPage> {
       answers
         ..clear()
         ..addAll(savedAnswers);
-      pendingUploadPaths.addAll(pendingUploads);
+      // Image questions hold several waiting photos; the rest hold one.
+      final imageIds = {
+        for (final q in submission!.form.questions)
+          if (q.type == 'image') q.id,
+      };
+      pendingUploadPaths.addAll({
+        for (final e in pendingUploads.entries)
+          if (!imageIds.contains(e.key)) e.key: e.value,
+      });
+      pendingPhotoPaths.addAll({
+        for (final e in pendingLists.entries)
+          if (imageIds.contains(e.key)) e.key: [...e.value],
+      });
+      _restoreSkips(draft['skipped_json'] as String?);
       isLoading = false;
     });
+  }
+
+  /// Reads back the skip marks saved with this draft. Anything malformed
+  /// is dropped rather than thrown: a note about which questions the user
+  /// stepped past is never worth failing to open the form over.
+  void _restoreSkips(String? json) {
+    skippedQuestionIds.clear();
+    sectionSkipBatches.clear();
+    if (json == null || json.isEmpty) return;
+    try {
+      final stored = jsonDecode(json) as Map<String, dynamic>;
+      final questions = stored['questions'];
+      if (questions is List) {
+        skippedQuestionIds.addAll(questions.map((e) => '$e'));
+      }
+      final sections = stored['sections'];
+      if (sections is Map) {
+        for (final entry in sections.entries) {
+          final ids = entry.value;
+          if (ids is List) {
+            sectionSkipBatches['${entry.key}'] = [
+              for (final id in ids) '$id',
+            ];
+          }
+        }
+      }
+    } catch (_) {
+      skippedQuestionIds.clear();
+      sectionSkipBatches.clear();
+    }
+  }
+
+  /// Writes the skip marks to this draft's row. Called after every change
+  /// to them, so leaving the form and coming back shows the same state.
+  void _persistSkips() {
+    final draft = submission?.name;
+    if (draft == null || !isLocalDraft) return;
+    unawaited(
+      OutboxDatabase.instance.updateDraftSkips(
+        draft,
+        questionIds: skippedQuestionIds,
+        sectionBatches: sectionSkipBatches,
+      ),
+    );
+  }
+
+  /// Removes the answer of every question a `depends_on` rule now hides,
+  /// so stale data is never saved or submitted. Repeats until nothing more
+  /// changes: clearing one answer can hide the questions that depend on it.
+  /// A photo or file still queued for a hidden question is dropped too.
+  void _clearHiddenAnswers() {
+    final form = submission?.form;
+    if (form == null) return;
+    var changed = true;
+    while (changed) {
+      changed = false;
+      for (final q in form.questions) {
+        if (q.isSection) continue;
+        if (!answers.containsKey(q.id) &&
+            !pendingUploadPaths.containsKey(q.id) &&
+            !pendingPhotoPaths.containsKey(q.id)) {
+          continue;
+        }
+        final rule = FieldBehaviour.parse(q.rule).dependsOn;
+        if (rule.isEmpty || dependsMet(rule, answers)) continue;
+        answers.remove(q.id);
+        final hadFile = pendingUploadPaths.remove(q.id) != null;
+        final hadPhotos = pendingPhotoPaths.remove(q.id) != null;
+        if (hadFile || hadPhotos) {
+          final draft = submission?.name;
+          if (draft != null) {
+            unawaited(
+              OutboxDatabase.instance
+                  .cancelUpload(draft, q.id)
+                  .then((_) => OutboxSync.instance.refreshPendingCount()),
+            );
+          }
+        }
+        changed = true;
+      }
+    }
   }
 
   void updateAnswer(String questionId, dynamic value) {
     // A submitted draft is the record of what was sent; nothing changes it.
     if (isViewOnly) return;
+    var wasSkipped = false;
     setState(() {
       answers[questionId] = value;
+      // Coming back and answering retires the skip mark: the user has
+      // dealt with the question, so the row should stop flagging it.
+      wasSkipped = skippedQuestionIds.remove(questionId);
+      _clearHiddenAnswers();
       if (savedToServer) hasUnsavedEdits = true;
     });
+    if (wasSkipped) _persistSkips();
 
     final current = submission;
     if (current == null) return;
@@ -402,14 +596,137 @@ class _FormFillPageState extends State<FormFillPage> {
     OutboxDatabase.instance.updateDraftAnswers(current.name, answers);
   }
 
-  Future<void> pickImage(Question question, ImageSource source) async {
-    final picked = await _imagePicker.pickImage(
-      source: source,
-      imageQuality: 70,
-      maxWidth: 1600,
+  /// Links of the photos already uploaded for [question].
+  List<String> _uploadedPhotos(Question question) =>
+      fileAnswerUrls(answers[question.id]);
+
+  /// Local files of the photos still waiting to upload for [question].
+  List<String> _pendingPhotos(Question question) =>
+      pendingPhotoPaths[question.id] ?? const [];
+
+  int _photoCount(Question question) =>
+      _uploadedPhotos(question).length + _pendingPhotos(question).length;
+
+  /// Whether [question] has an answer for progress and the ticks: a saved
+  /// value, or a photo / file picked and still waiting to upload.
+  bool _hasAnswer(Question question) =>
+      _isAnswered(answers[question.id]) ||
+      pendingUploadPaths.containsKey(question.id) ||
+      _pendingPhotos(question).isNotEmpty;
+
+  /// Adds photos to an image question, up to [maxPhotos] in all: one from
+  /// the camera, or several from the gallery at once. Each is stamped with
+  /// the location and time, then queued to upload.
+  Future<void> addPhotos(Question question, ImageSource source) async {
+    final room = maxPhotos - _photoCount(question);
+    if (room <= 0) return;
+
+    final List<XFile> picked;
+    if (source == ImageSource.camera) {
+      final one = await _imagePicker.pickImage(
+        source: ImageSource.camera,
+        imageQuality: 70,
+        maxWidth: 1600,
+      );
+      picked = one == null ? const [] : [one];
+    } else {
+      picked = await _imagePicker.pickMultiImage(
+        imageQuality: 70,
+        maxWidth: 1600,
+        limit: room,
+      );
+    }
+    if (picked.isEmpty || !mounted) return;
+
+    if (picked.length > room) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Up to $maxPhotos photos per question. '
+            'Added the first $room.',
+          ),
+        ),
+      );
+    }
+    for (final photo in picked.take(room)) {
+      final stamped = await _geoStamped(question, File(photo.path));
+      if (!mounted) return;
+      await _queuePhoto(question, stamped);
+    }
+  }
+
+  Future<void> _queuePhoto(Question question, File file) async {
+    final current = submission;
+    if (current == null) return;
+    // Queue first, then show it: a background sync that runs in between
+    // then sees the photo in the queue and in the list alike.
+    await OutboxDatabase.instance.enqueuePhotoUpload(
+      current.name,
+      question.id,
+      file.path,
     );
-    if (picked == null || !mounted) return;
-    await uploadFileAnswer(question, await _geoStamped(question, File(picked.path)));
+    if (!mounted) return;
+    setState(() {
+      pendingPhotoPaths.putIfAbsent(question.id, () => []).add(file.path);
+      if (savedToServer) hasUnsavedEdits = true;
+    });
+    OutboxSync.instance.wake();
+  }
+
+  /// Removes one photo: an uploaded one ([url]) comes off the answer; one
+  /// still waiting ([path]) is taken out of the upload queue and deleted.
+  Future<void> removePhoto(
+    Question question, {
+    String? url,
+    String? path,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove this photo?'),
+        content: const Text('It will not be sent with this form.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final current = submission;
+    if (current == null) return;
+    if (path != null) {
+      await OutboxDatabase.instance.cancelUpload(
+        current.name,
+        question.id,
+        path: path,
+      );
+      if (!mounted) return;
+      setState(() {
+        final list = pendingPhotoPaths[question.id];
+        list?.remove(path);
+        if (list != null && list.isEmpty) {
+          pendingPhotoPaths.remove(question.id);
+        }
+        // A draft saved before attachments could be a list keeps its one
+        // file in the single slot; that is the copy being removed here.
+        if (pendingUploadPaths[question.id] == path) {
+          pendingUploadPaths.remove(question.id);
+        }
+        if (savedToServer) hasUnsavedEdits = true;
+      });
+      unawaited(File(path).delete().then((_) {}, onError: (_) {}));
+      unawaited(OutboxSync.instance.refreshPendingCount());
+    } else if (url != null) {
+      final remaining = withoutAttachment(answers[question.id], url);
+      updateAnswer(question.id, remaining.isEmpty ? null : remaining);
+    }
   }
 
   /// Burns the current position and time onto a photo before it is queued.
@@ -458,12 +775,188 @@ class _FormFillPageState extends State<FormFillPage> {
       );
   }
 
+  /// Document types the "Documents" choice accepts. `FileType.custom`
+  /// with this list, rather than `FileType.any`, so the browser opens on
+  /// the documents the user is after -- a PDF test report, a challan scan
+  /// -- instead of every file on the phone. Image formats are deliberately
+  /// absent: photos have their own choice, which opens the gallery.
+  static const _documentExtensions = [
+    'pdf',
+    'doc',
+    'docx',
+    'xls',
+    'xlsx',
+    'csv',
+    'txt',
+  ];
+
+  /// The "Upload" button on an attachment question: asks what kind of
+  /// thing is being attached, then opens the matching place on the phone
+  /// -- the photo gallery or the file browser. Two separate pickers
+  /// because the phone has two separate stores, and landing in the wrong
+  /// one means backing out and starting again.
+  Future<void> chooseUploadSource(Question question) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: context.colors.card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppRadius.lg),
+        ),
+      ),
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 36,
+              height: 4,
+              margin: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+              decoration: BoxDecoration(
+                color: context.colors.border,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            _uploadSourceTile(
+              sheet,
+              value: 'photos',
+              icon: Icons.photo_library_outlined,
+              title: 'Photos',
+              subtitle: 'Pick from your gallery',
+            ),
+            _uploadSourceTile(
+              sheet,
+              value: 'documents',
+              icon: Icons.description_outlined,
+              title: 'Documents',
+              subtitle: 'PDF, Word, Excel or text files',
+            ),
+            const SizedBox(height: AppSpacing.sm),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'photos') {
+      await pickPhotoAsFile(question);
+    } else {
+      await pickGenericFile(question);
+    }
+  }
+
+  Widget _uploadSourceTile(
+    BuildContext sheet, {
+    required String value,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+  }) {
+    return ListTile(
+      onTap: () => Navigator.of(sheet).pop(value),
+      leading: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: context.colors.orange.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+        ),
+        child: Icon(icon, color: context.colors.orange, size: 20),
+      ),
+      title: Text(
+        title,
+        style: context.text.bodyLarge!.copyWith(
+          fontWeight: FontWeight.w700,
+          color: context.colors.text,
+        ),
+      ),
+      subtitle: Text(
+        subtitle,
+        style: context.text.bodySmall!.copyWith(color: context.colors.muted),
+      ),
+    );
+  }
+
+  /// Gallery photos attached to an attachment question. Deliberately not
+  /// geo-stamped: the stamp records where and when it was applied, which
+  /// for a picture taken yesterday on the other side of the site would be
+  /// a false record. Only the camera, which shoots here and now, earns it.
+  Future<void> pickPhotoAsFile(Question question) async {
+    final room = _attachmentRoom(question);
+    if (room <= 0) return;
+    final picked = await _imagePicker.pickMultiImage(
+      imageQuality: 70,
+      maxWidth: 1600,
+      limit: room,
+    );
+    if (picked.isEmpty || !mounted) return;
+    if (picked.length > room) _reportAttachmentLimit(room);
+    for (final photo in picked.take(room)) {
+      await _queuePhoto(question, File(photo.path));
+      if (!mounted) return;
+    }
+  }
+
   Future<void> pickGenericFile(Question question) async {
-    final result = await FilePicker.pickFiles();
+    final room = _attachmentRoom(question);
+    if (room <= 0) return;
+    final result = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: _documentExtensions,
+      allowMultiple: true,
+    );
     final files = result?.files ?? const [];
-    final path = files.isEmpty ? null : files.first.path;
-    if (path == null || !mounted) return;
-    await uploadFileAnswer(question, File(path));
+    final paths = [
+      for (final f in files)
+        if (f.path != null) f.path!,
+    ];
+    if (paths.isEmpty || !mounted) return;
+    if (paths.length > room) _reportAttachmentLimit(room);
+    for (final path in paths.take(room)) {
+      await _queuePhoto(question, File(path));
+      if (!mounted) return;
+    }
+  }
+
+  /// Attachments a question can still take before it hits [maxPhotos].
+  int _attachmentRoom(Question question) =>
+      maxPhotos - _attachmentCount(question);
+
+  /// Everything attached to [question]: links already uploaded, files this
+  /// queue is still carrying, and -- for a draft saved before attachments
+  /// could be a list -- the one file the old single-slot path left behind.
+  List<String> _pendingAttachments(Question question) => [
+    ?pendingUploadPaths[question.id],
+    ..._pendingPhotos(question),
+  ];
+
+  int _attachmentCount(Question question) =>
+      _uploadedPhotos(question).length + _pendingAttachments(question).length;
+
+  void _reportAttachmentLimit(int room) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Up to $maxPhotos per question. Added the first $room.',
+        ),
+      ),
+    );
+  }
+
+  /// Photographs a document straight onto an attachment question, so a
+  /// paper challan needs no detour through the gallery. The one source
+  /// here that is geo-stamped: it is shot on the spot, so the place and
+  /// time burned into it are the photo's own.
+  Future<void> captureFileAnswer(Question question) async {
+    if (_attachmentRoom(question) <= 0) return;
+    final shot = await _imagePicker.pickImage(
+      source: ImageSource.camera,
+      imageQuality: 70,
+      maxWidth: 1600,
+    );
+    if (shot == null || !mounted) return;
+    final stamped = await _geoStamped(question, File(shot.path));
+    if (!mounted) return;
+    await _queuePhoto(question, stamped);
   }
 
   Future<void> captureSignature(Question question) async {
@@ -508,16 +1001,21 @@ class _FormFillPageState extends State<FormFillPage> {
     // waiting to upload, so a problem (a missing required answer, say)
     // shows up right here. Otherwise it goes through the queue, which
     // keeps the save -> upload -> submit order.
-    if (isOnline.value && pendingUploadPaths.isEmpty) {
+    if (isOnline.value &&
+        pendingUploadPaths.isEmpty &&
+        pendingPhotoPaths.isEmpty) {
       try {
         final serverName = await _saveToServer(current.name);
-        await infrive.submit(serverName, answers: answers);
+        await infrive.submit(
+          serverName,
+          answers: answers,
+          comment: _skipNote(),
+        );
         await OutboxDatabase.instance.setDraftState(current.name, 'synced');
 
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Submitted.')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Submitted.')));
         Navigator.of(context).pop();
         return;
       } catch (error) {
@@ -528,9 +1026,8 @@ class _FormFillPageState extends State<FormFillPage> {
         }
         if (error is! NetworkException) {
           setState(() => isSubmitting = false);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(describeError(error))),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(describeError(error))));
           return;
         }
         // Lost connection mid-request: queue it instead.
@@ -538,7 +1035,13 @@ class _FormFillPageState extends State<FormFillPage> {
     }
 
     await OutboxDatabase.instance.enqueueSaveAheadOfUploads(current.name);
-    await OutboxDatabase.instance.enqueueIfAbsent('submit', current.name);
+    // The note goes into the job now: by the time the queue drains, this
+    // screen is long gone and the skip marks with it.
+    await OutboxDatabase.instance.enqueueIfAbsent(
+      'submit',
+      current.name,
+      payload: {'comment': ?_skipNote()},
+    );
     await _leaveScratch(current.name);
     OutboxSync.instance.wake();
 
@@ -590,7 +1093,9 @@ class _FormFillPageState extends State<FormFillPage> {
     await OutboxDatabase.instance.updateDraftAnswers(current.name, answers);
 
     // Same split as submit: direct when it can be, queued otherwise.
-    if (isOnline.value && pendingUploadPaths.isEmpty) {
+    if (isOnline.value &&
+        pendingUploadPaths.isEmpty &&
+        pendingPhotoPaths.isEmpty) {
       try {
         await _saveToServer(current.name);
 
@@ -600,9 +1105,8 @@ class _FormFillPageState extends State<FormFillPage> {
           savedToServer = true;
           hasUnsavedEdits = false;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Draft saved.')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Draft saved.')));
         return;
       } catch (error) {
         if (!mounted) return;
@@ -612,9 +1116,8 @@ class _FormFillPageState extends State<FormFillPage> {
         }
         if (error is! NetworkException) {
           setState(() => isSavingDraft = false);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(describeError(error))),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(describeError(error))));
           return;
         }
         // Lost connection mid-request: queue it instead.
@@ -675,38 +1178,39 @@ class _FormFillPageState extends State<FormFillPage> {
     Navigator.of(context).pop();
   }
 
-  /// Back was pressed with edits the server doesn't have yet (only possible
-  /// after a Save Draft — before that the whole fill is kept on the device).
-  Future<void> _confirmLeave() async {
-    final choice = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Unsaved changes'),
-        content: const Text(
-          'You changed this form after your last Save Draft. Save those changes?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'stay'),
-            child: const Text('Keep editing'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'discard'),
-            child: const Text('Discard'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'save'),
-            child: const Text('Save draft'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted) return;
+  /// Back was pressed: the work stays on this device, no questions asked.
+  ///
+  /// Every edit is already in the draft row ([updateAnswer]), so there is
+  /// nothing here that isn't written — but a fill that was never saved sits
+  /// in [OutboxDatabase.scratchState], which keeps it off the Drafts
+  /// screen. Leaving with something entered promotes it to a real local
+  /// draft; leaving with nothing entered drops the empty row rather than
+  /// littering the screen with blank forms. Either way the server hears
+  /// nothing until Save Draft or Submit.
+  Future<void> _saveLocallyAndLeave() async {
+    final current = submission;
+    if (current == null || isViewOnly) {
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
 
-    if (choice == 'save') {
-      await saveDraft();
-      if (mounted && !hasUnsavedEdits) Navigator.of(context).pop();
-    } else if (choice == 'discard') {
+    await OutboxDatabase.instance.updateDraftAnswers(current.name, answers);
+    // Photos and files still waiting to upload are work too, even with
+    // every written answer blank — dropping the row would bin their
+    // queued jobs along with it.
+    final started =
+        answers.values.any(_isAnswered) ||
+        pendingUploadPaths.isNotEmpty ||
+        pendingPhotoPaths.values.any((paths) => paths.isNotEmpty) ||
+        skippedQuestionIds.isNotEmpty;
+    if (started) {
+      await _leaveScratch(current.name);
+    } else if (isScratch) {
+      await OutboxDatabase.instance.deleteDraftAndJobs(current.name);
+    }
+    unawaited(OutboxSync.instance.refreshPendingCount());
+
+    if (mounted) {
       setState(() => hasUnsavedEdits = false);
       Navigator.of(context).pop();
     }
@@ -718,12 +1222,12 @@ class _FormFillPageState extends State<FormFillPage> {
       barrierDismissible: false,
       builder: (ctx) => Dialog(
         backgroundColor: Colors.transparent,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 24),
+        insetPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
         child: Container(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(AppSpacing.xl),
           decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(24),
+            color: context.colors.card,
+            borderRadius: BorderRadius.circular(AppRadius.lg),
             boxShadow: [
               BoxShadow(
                 color: Colors.black.withValues(alpha: 0.15),
@@ -739,82 +1243,49 @@ class _FormFillPageState extends State<FormFillPage> {
                 width: 60,
                 height: 60,
                 decoration: BoxDecoration(
-                  color: AppColors.orange.withValues(alpha: 0.12),
+                  color: context.colors.orange.withValues(alpha: 0.12),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(
+                child: Icon(
                   Icons.assignment_turned_in_rounded,
-                  color: AppColors.orange,
+                  color: context.colors.orange,
                   size: 32,
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: AppSpacing.lg),
               Text(
                 'Submit this form?',
                 textAlign: TextAlign.center,
-                style: GoogleFonts.sora(
+                style: context.text.titleMedium!.copyWith(
                   fontWeight: FontWeight.w800,
-                  color: AppColors.navy,
-                  fontSize: 18,
+                  color: context.colors.ink,
                   letterSpacing: -0.3,
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: AppSpacing.sm),
               Text(
                 'Once submitted, this will be sent for review and the answers above will be locked.',
                 textAlign: TextAlign.center,
-                style: GoogleFonts.sora(
-                  color: AppColors.muted,
-                  fontSize: 13,
+                style: context.text.bodyMedium!.copyWith(
+                  color: context.colors.muted,
                   height: 1.55,
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: AppSpacing.xl),
               Row(
                 children: [
                   Expanded(
-                    child: ScaleButton(
-                      onTap: () => Navigator.pop(ctx, false),
-                      scaleBound: 0.95,
-                      child: Container(
-                        height: 46,
-                        decoration: BoxDecoration(
-                          color: AppColors.light,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          'Keep Editing',
-                          style: GoogleFonts.sora(
-                            color: AppColors.muted,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
+                    child: AppButton(
+                      label: 'Keep Editing',
+                      variant: AppButtonVariant.secondary,
+                      onPressed: () => Navigator.pop(ctx, false),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: AppSpacing.md),
                   Expanded(
-                    child: ScaleButton(
-                      onTap: () => Navigator.pop(ctx, true),
-                      scaleBound: 0.95,
-                      child: Container(
-                        height: 46,
-                        decoration: BoxDecoration(
-                          color: AppColors.orange,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          'Submit',
-                          style: GoogleFonts.sora(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
+                    child: AppButton(
+                      label: 'Submit',
+                      onPressed: () => Navigator.pop(ctx, true),
                     ),
                   ),
                 ],
@@ -829,40 +1300,40 @@ class _FormFillPageState extends State<FormFillPage> {
     await submit();
   }
 
-  List<Question> _visibleQuestions(SubmissionDetail current) {
-    final result = <Question>[];
-    for (final q in current.form.questions) {
-      final behaviour = FieldBehaviour.parse(q.rule);
-      if (behaviour.hidden) continue;
-      if (behaviour.dependsOn.isNotEmpty && !dependsMet(behaviour.dependsOn, answers)) {
-        continue;
-      }
-      result.add(q);
-    }
-    return result;
-  }
-
   Widget _unsupportedField(String reason) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.sm,
+      ),
       decoration: BoxDecoration(
-        color: AppColors.light,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.border),
+        color: context.colors.light,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        border: Border.all(color: context.colors.border),
       ),
       child: Row(
         children: [
-          const Icon(Icons.block, size: 16, color: AppColors.slate),
-          const SizedBox(width: 8),
+          Icon(Icons.block, size: 16, color: context.colors.slate),
+          const SizedBox(width: AppSpacing.sm),
           Expanded(
-            child: Text(reason, style: GoogleFonts.sora(fontSize: 12, color: AppColors.muted)),
+            child: Text(
+              reason,
+              style: context.text.bodySmall!.copyWith(
+                color: context.colors.muted,
+              ),
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _linkField(Question question, String? value, bool enabled, String linkFormId) {
+  Widget _linkField(
+    Question question,
+    String? value,
+    bool enabled,
+    String linkFormId,
+  ) {
     final current = submission;
     final canPick = enabled && isOnline.value;
     final hasValue = value != null && value.isNotEmpty;
@@ -876,7 +1347,8 @@ class _FormFillPageState extends State<FormFillPage> {
                   : null;
               final picked = await Navigator.of(context).push<String>(
                 MaterialPageRoute(
-                  builder: (_) => LinkPickerPage(formId: linkFormId, project: project),
+                  builder: (_) =>
+                      LinkPickerPage(formId: linkFormId, project: project),
                   fullscreenDialog: true,
                 ),
               );
@@ -892,31 +1364,30 @@ class _FormFillPageState extends State<FormFillPage> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         child: Row(
           children: [
-            const Icon(Icons.link, color: AppColors.navy, size: 18),
+            Icon(Icons.link, color: AppColors.navy, size: 18),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
                 hasValue
                     ? value
                     : canPick
-                        ? 'Tap to select'
-                        : 'Needs an internet connection',
-                style: GoogleFonts.sora(
-                  fontSize: 13,
+                    ? 'Tap to select'
+                    : 'Needs an internet connection',
+                style: context.text.bodyMedium!.copyWith(
                   fontWeight: hasValue ? FontWeight.w600 : FontWeight.w400,
-                  color: hasValue ? AppColors.text : AppColors.muted,
+                  color: hasValue ? context.colors.text : context.colors.muted,
                 ),
               ),
             ),
             if (canPick)
-              const Icon(Icons.arrow_forward_ios, size: 14, color: AppColors.navy),
+              Icon(Icons.arrow_forward_ios, size: 14, color: AppColors.navy),
           ],
         ),
       ),
     );
   }
 
-  Widget _filePreview(Question question, String? url, IconData placeholderIcon) {
+  Widget _filePreview(Question question, String? url, IconData fallbackIcon) {
     final pendingPath = pendingUploadPaths[question.id];
 
     Widget content;
@@ -932,12 +1403,15 @@ class _FormFillPageState extends State<FormFillPage> {
           _absoluteFileUrl(url),
           headers: sdk.api.requestHeaders,
           fit: BoxFit.contain,
-          errorBuilder: (_, _, _) =>
-              const Icon(Icons.broken_image_outlined, size: 40, color: AppColors.slate),
+          errorBuilder: (_, _, _) => Icon(
+            Icons.broken_image_outlined,
+            size: 40,
+            color: AppColors.slate,
+          ),
         ),
       );
     } else {
-      content = Icon(placeholderIcon, size: 40, color: AppColors.slate);
+      content = Icon(fallbackIcon, size: 40, color: AppColors.slate);
     }
 
     return Container(
@@ -960,7 +1434,10 @@ class _FormFillPageState extends State<FormFillPage> {
   /// seconds when there's a connection — so the note has to follow
   /// connectivity rather than assuming a queued file means offline.
   Widget _queuedUploadNote(Question question) {
-    if (pendingUploadPaths[question.id] == null) return const SizedBox.shrink();
+    if (pendingUploadPaths[question.id] == null &&
+        (pendingPhotoPaths[question.id]?.isEmpty ?? true)) {
+      return const SizedBox.shrink();
+    }
     return ValueListenableBuilder<bool>(
       valueListenable: isOnline,
       builder: (context, online, _) => Padding(
@@ -970,7 +1447,7 @@ class _FormFillPageState extends State<FormFillPage> {
             Icon(
               online ? Icons.cloud_upload_outlined : Icons.cloud_off_outlined,
               size: 13,
-              color: AppColors.orange,
+              color: context.colors.orange,
             ),
             const SizedBox(width: AppSpacing.xs + 2),
             Expanded(
@@ -978,9 +1455,8 @@ class _FormFillPageState extends State<FormFillPage> {
                 online
                     ? 'Queued for upload.'
                     : "Will upload when you're back online.",
-                style: GoogleFonts.sora(
-                  fontSize: 11,
-                  color: AppColors.orange,
+                style: context.text.labelLarge!.copyWith(
+                  color: context.colors.orange,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -991,62 +1467,258 @@ class _FormFillPageState extends State<FormFillPage> {
     );
   }
 
-  Widget _imageField(Question question, String? url, bool enabled) {
-    final isUploading = uploading[question.id] ?? false;
+  /// An image question: up to [maxPhotos] thumbnails, each removable, then
+  /// Camera / Gallery while there is room. Uploaded photos open full screen.
+  Widget _imageField(Question question, bool enabled) {
+    final uploaded = _uploadedPhotos(question);
+    final pending = _pendingPhotos(question);
+    final count = uploaded.length + pending.length;
+    final full = count >= maxPhotos;
     final isStamping = stamping[question.id] ?? false;
-    final hasFile = pendingUploadPaths[question.id] != null ||
-        (url != null && url.isNotEmpty);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _filePreview(question, url, Icons.image_outlined),
+        Text(
+          '$count / $maxPhotos photos',
+          style: context.text.bodySmall!.copyWith(
+            fontWeight: FontWeight.w600,
+            color: context.colors.muted,
+          ),
+        ),
+        if (count > 0) ...[
+          const SizedBox(height: AppSpacing.sm),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            children: [
+              for (final url in uploaded)
+                _photoTile(
+                  key: ValueKey('photo-url-$url'),
+                  image: AttachmentImage(url: url, size: _photoTileSize),
+                  waiting: false,
+                  onRemove: enabled
+                      ? () => removePhoto(question, url: url)
+                      : null,
+                ),
+              for (final path in pending)
+                _photoTile(
+                  key: ValueKey('photo-path-$path'),
+                  image: ClipRRect(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    child: Image.file(
+                      File(path),
+                      width: _photoTileSize,
+                      height: _photoTileSize,
+                      fit: BoxFit.cover,
+                      cacheWidth: 300,
+                      errorBuilder: (_, _, _) => Container(
+                        width: _photoTileSize,
+                        height: _photoTileSize,
+                        color: context.colors.light,
+                        child: Icon(
+                          Icons.image_outlined,
+                          color: context.colors.muted,
+                        ),
+                      ),
+                    ),
+                  ),
+                  waiting: true,
+                  onRemove: enabled
+                      ? () => removePhoto(question, path: path)
+                      : null,
+                ),
+            ],
+          ),
+        ],
         _queuedUploadNote(question),
-        const SizedBox(height: 10),
+        const SizedBox(height: AppSpacing.md),
         if (isStamping)
           Row(
             children: [
-              const SizedBox(
+              SizedBox(
                 height: 14,
                 width: 14,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  color: AppColors.orange,
+                  color: context.colors.orange,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: AppSpacing.sm),
               Text(
                 'Adding location…',
-                style: GoogleFonts.sora(fontSize: 12, color: AppColors.muted),
+                style: context.text.bodySmall!.copyWith(
+                  color: context.colors.muted,
+                ),
               ),
             ],
           )
-        else if (isUploading)
-          const LinearProgressIndicator(color: AppColors.orange, backgroundColor: AppColors.light)
-        else if (enabled)
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+        else if (enabled && !full)
+          Row(
             children: [
-              OutlinedButton.icon(
-                onPressed: () => pickImage(question, ImageSource.camera),
-                icon: const Icon(Icons.photo_camera_outlined, size: 16),
-                label: const Text('Camera'),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => addPhotos(question, ImageSource.camera),
+                  icon: const Icon(Icons.photo_camera_outlined, size: 18),
+                  label: const Text('Camera'),
+                ),
               ),
-              OutlinedButton.icon(
-                onPressed: () => pickImage(question, ImageSource.gallery),
-                icon: const Icon(Icons.photo_library_outlined, size: 16),
-                label: Text(hasFile ? 'Replace' : 'Gallery'),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => addPhotos(question, ImageSource.gallery),
+                  icon: const Icon(Icons.photo_library_outlined, size: 18),
+                  label: const Text('Gallery'),
+                ),
               ),
             ],
+          )
+        else if (enabled && full)
+          Text(
+            'Photo limit reached. Remove one to add another.',
+            style: context.text.bodySmall!.copyWith(
+              color: context.colors.muted,
+            ),
           ),
       ],
     );
   }
 
+  static const double _photoTileSize = 92;
+
+  /// One photo thumbnail with a remove button, and a cloud badge while it
+  /// is still waiting to upload.
+  Widget _photoTile({
+    required Key key,
+    required Widget image,
+    required bool waiting,
+    required VoidCallback? onRemove,
+  }) {
+    return SizedBox(
+      key: key,
+      width: _photoTileSize,
+      height: _photoTileSize,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(child: image),
+          if (waiting)
+            Positioned(
+              left: 4,
+              bottom: 4,
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.55),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.cloud_upload_outlined,
+                  size: 12,
+                  color: AppColors.white,
+                ),
+              ),
+            ),
+          if (onRemove != null)
+            Positioned(
+              right: -6,
+              top: -6,
+              child: Semantics(
+                button: true,
+                label: 'Remove photo',
+                child: InkWell(
+                  onTap: onRemove,
+                  customBorder: const CircleBorder(),
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      color: context.colors.card,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: context.colors.border),
+                    ),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 14,
+                      color: context.colors.text,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// One attached file as a row: an icon that says whether it is a photo
+  /// or a document, its name, a cloud badge while it is still queued, and
+  /// a remove button.
+  Widget _attachmentRow({
+    required Key key,
+    required String name,
+    required bool waiting,
+    required VoidCallback? onRemove,
+  }) {
+    final isPhoto = _photoExtensions.any(
+      (e) => name.toLowerCase().endsWith('.$e'),
+    );
+    return Container(
+      key: key,
+      margin: const EdgeInsets.only(top: AppSpacing.sm),
+      decoration: BoxDecoration(
+        color: context.colors.light,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        border: Border.all(color: context.colors.border),
+      ),
+      padding: const EdgeInsets.fromLTRB(14, 8, 4, 8),
+      child: Row(
+        children: [
+          Icon(
+            isPhoto ? Icons.image_outlined : Icons.description_outlined,
+            color: context.colors.navy,
+            size: 18,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.text.bodyMedium!.copyWith(
+                color: context.colors.text,
+              ),
+            ),
+          ),
+          if (waiting)
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Icon(
+                Icons.cloud_upload_outlined,
+                size: 16,
+                color: context.colors.muted,
+              ),
+            ),
+          if (onRemove != null)
+            IconButton(
+              onPressed: onRemove,
+              tooltip: 'Remove',
+              iconSize: 16,
+              visualDensity: VisualDensity.compact,
+              color: context.colors.muted,
+              icon: const Icon(Icons.close_rounded),
+            ),
+        ],
+      ),
+    );
+  }
+
+  static const _photoExtensions = ['jpg', 'jpeg', 'png', 'heic', 'webp'];
+
   Widget _signatureField(Question question, String? url, bool enabled) {
     final isUploading = uploading[question.id] ?? false;
-    final hasFile = pendingUploadPaths[question.id] != null ||
+    final hasFile =
+        pendingUploadPaths[question.id] != null ||
         (url != null && url.isNotEmpty);
 
     return Column(
@@ -1056,7 +1728,10 @@ class _FormFillPageState extends State<FormFillPage> {
         _queuedUploadNote(question),
         const SizedBox(height: 10),
         if (isUploading)
-          const LinearProgressIndicator(color: AppColors.orange, backgroundColor: AppColors.light)
+          LinearProgressIndicator(
+            color: AppColors.orange,
+            backgroundColor: AppColors.light,
+          )
         else if (enabled)
           OutlinedButton.icon(
             onPressed: () => captureSignature(question),
@@ -1067,58 +1742,94 @@ class _FormFillPageState extends State<FormFillPage> {
     );
   }
 
+  /// An attachment question: up to [maxPhotos] files in all, from the
+  /// camera, the gallery or the file browser, each one removable. They
+  /// accumulate rather than replace, so five photographs of a lot all
+  /// reach the server instead of only the last one.
   Widget _fileField(Question question, String? url, bool enabled) {
     final isUploading = uploading[question.id] ?? false;
-    final pendingPath = pendingUploadPaths[question.id];
-    final fileName = pendingPath != null
-        ? pendingPath.split('/').last
-        : (url != null && url.isNotEmpty ? url.split('/').last : null);
+    final uploaded = _uploadedPhotos(question);
+    final pending = _pendingAttachments(question);
+    final count = uploaded.length + pending.length;
+    final full = count >= maxPhotos;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Container(
-          decoration: BoxDecoration(
-            color: AppColors.light,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppColors.border),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              const Icon(Icons.attach_file, color: AppColors.navy, size: 18),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  fileName ?? 'No file attached',
-                  style: GoogleFonts.sora(
-                    fontSize: 13,
-                    color: fileName != null ? AppColors.text : AppColors.muted,
-                  ),
-                ),
-              ),
-            ],
+        Text(
+          '$count / $maxPhotos attached',
+          style: context.text.bodySmall!.copyWith(
+            fontWeight: FontWeight.w600,
+            color: context.colors.muted,
           ),
         ),
+        if (count == 0) ...[
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            'Nothing attached yet.',
+            style: context.text.bodyMedium!.copyWith(
+              color: context.colors.muted,
+            ),
+          ),
+        ],
+        for (final link in uploaded)
+          _attachmentRow(
+            key: ValueKey('file-url-$link'),
+            name: link.split('/').last,
+            waiting: false,
+            onRemove: enabled
+                ? () => removePhoto(question, url: link)
+                : null,
+          ),
+        for (final path in pending)
+          _attachmentRow(
+            key: ValueKey('file-path-$path'),
+            name: path.split('/').last,
+            waiting: true,
+            onRemove: enabled
+                ? () => removePhoto(question, path: path)
+                : null,
+          ),
         _queuedUploadNote(question),
         const SizedBox(height: 10),
         if (isUploading)
-          const LinearProgressIndicator(color: AppColors.orange, backgroundColor: AppColors.light)
-        else if (enabled)
-          OutlinedButton.icon(
-            onPressed: () => pickGenericFile(question),
-            icon: const Icon(Icons.attach_file, size: 16),
-            label: Text(fileName != null ? 'Replace file' : 'Choose file'),
+          LinearProgressIndicator(
+            color: AppColors.orange,
+            backgroundColor: AppColors.light,
+          )
+        else if (enabled && !full)
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => captureFileAnswer(question),
+                  icon: const Icon(Icons.photo_camera_outlined, size: 16),
+                  label: const Text('Camera'),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => chooseUploadSource(question),
+                  icon: const Icon(Icons.file_upload_outlined, size: 16),
+                  label: const Text('Upload'),
+                ),
+              ),
+            ],
+          )
+        else if (enabled && full)
+          Text(
+            'Limit reached. Remove one to attach another.',
+            style: context.text.bodySmall!.copyWith(
+              color: context.colors.muted,
+            ),
           ),
       ],
     );
   }
 
-  /// The guide doesn't specify a table question's column schema beyond
-  /// the answer type (`List<Map<String, dynamic>>`), so this reuses
-  /// `question.options` as the column names — the same field already
-  /// used for select/radio/multi_select — and stores one string value
-  /// per column per row.
+  /// Table answers: one card per row, with a text field per column. The
+  /// column names come from `question.options`.
   Widget _tableField(Question question, dynamic value, bool enabled) {
     final rows = value is List
         ? value.map((e) => Map<String, dynamic>.from(e as Map)).toList()
@@ -1133,13 +1844,13 @@ class _FormFillPageState extends State<FormFillPage> {
         else ...[
           for (var i = 0; i < rows.length; i++)
             Container(
-              margin: const EdgeInsets.only(bottom: 10),
+              margin: const EdgeInsets.only(bottom: AppSpacing.sm),
               decoration: BoxDecoration(
-                color: AppColors.light,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.border),
+                color: context.colors.light,
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                border: Border.all(color: context.colors.border),
               ),
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(AppSpacing.md),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1148,47 +1859,60 @@ class _FormFillPageState extends State<FormFillPage> {
                       Expanded(
                         child: Text(
                           'Row ${i + 1}',
-                          style: GoogleFonts.sora(
-                            fontSize: 12,
+                          style: context.text.bodySmall!.copyWith(
                             fontWeight: FontWeight.w700,
-                            color: AppColors.navy,
+                            color: context.colors.ink,
                           ),
                         ),
                       ),
                       if (enabled)
                         GestureDetector(
                           onTap: () {
-                            final updated =
-                                List<Map<String, dynamic>>.from(rows)..removeAt(i);
+                            final updated = List<Map<String, dynamic>>.from(
+                              rows,
+                            )..removeAt(i);
                             updateAnswer(question.id, updated);
                           },
-                          child: const Icon(Icons.delete_outline, size: 18, color: AppColors.red),
+                          child: const Icon(
+                            Icons.delete_outline,
+                            size: 18,
+                            color: AppColors.red,
+                          ),
                         ),
                     ],
                   ),
                   for (final column in columns)
                     Padding(
-                      padding: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.only(top: AppSpacing.sm),
                       child: Container(
                         decoration: BoxDecoration(
-                          color: AppColors.white,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: AppColors.border),
+                          color: context.colors.card,
+                          borderRadius: BorderRadius.circular(AppRadius.sm),
+                          border: Border.all(color: context.colors.border),
                         ),
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.sm,
+                        ),
                         child: TextFormField(
                           key: ValueKey('${question.id}-row$i-$column'),
                           initialValue: rows[i][column]?.toString() ?? '',
                           enabled: enabled,
-                          style: GoogleFonts.sora(fontSize: 12, color: AppColors.text),
+                          style: context.text.bodySmall!.copyWith(
+                            color: context.colors.text,
+                          ),
                           decoration: InputDecoration(
                             labelText: column,
-                            labelStyle: GoogleFonts.sora(fontSize: 11, color: AppColors.muted),
+                            labelStyle: context.text.labelLarge!.copyWith(
+                              color: context.colors.muted,
+                              fontWeight: FontWeight.w400,
+                            ),
                             isDense: true,
                             border: InputBorder.none,
                           ),
                           onChanged: (v) {
-                            final updated = List<Map<String, dynamic>>.from(rows);
+                            final updated = List<Map<String, dynamic>>.from(
+                              rows,
+                            );
                             updated[i] = {...updated[i], column: v};
                             updateAnswer(question.id, updated);
                           },
@@ -1215,23 +1939,28 @@ class _FormFillPageState extends State<FormFillPage> {
 
   Widget _optionRow(String label, bool selected, VoidCallback? onTap) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
       child: GestureDetector(
         onTap: onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          duration: AppMotion.fast,
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.lg,
+            vertical: AppSpacing.md,
+          ),
           decoration: BoxDecoration(
-            color: selected ? AppColors.orange : AppColors.orange.withValues(alpha: 0.06),
-            borderRadius: BorderRadius.circular(12),
+            color: selected
+                ? context.colors.orange
+                : context.colors.orange.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(AppRadius.md),
             border: Border.all(
-              color: selected ? AppColors.orange : AppColors.border,
+              color: selected ? context.colors.orange : context.colors.border,
               width: selected ? 1.8 : 1.0,
             ),
             boxShadow: selected
                 ? [
                     BoxShadow(
-                      color: AppColors.orange.withValues(alpha: 0.25),
+                      color: context.colors.orange.withValues(alpha: 0.25),
                       blurRadius: 10,
                       offset: const Offset(0, 4),
                     ),
@@ -1243,15 +1972,18 @@ class _FormFillPageState extends State<FormFillPage> {
             children: [
               Text(
                 label,
-                style: GoogleFonts.sora(
-                  fontSize: 13,
+                style: context.text.bodyMedium!.copyWith(
                   fontWeight: FontWeight.w700,
-                  color: selected ? Colors.white : AppColors.text,
+                  color: selected
+                      ? context.colors.onAccent
+                      : context.colors.text,
                 ),
               ),
               Icon(
                 selected ? Icons.check_circle_rounded : Icons.circle_outlined,
-                color: selected ? Colors.white : AppColors.slate,
+                color: selected
+                    ? context.colors.onAccent
+                    : context.colors.slate,
                 size: 20,
               ),
             ],
@@ -1262,7 +1994,9 @@ class _FormFillPageState extends State<FormFillPage> {
   }
 
   Widget _multiSelectField(Question question, dynamic value, bool enabled) {
-    final selected = value is List ? value.map((e) => '$e').toSet() : <String>{};
+    final selected = value is List
+        ? value.map((e) => '$e').toSet()
+        : <String>{};
 
     return Column(
       children: [
@@ -1294,22 +2028,38 @@ class _FormFillPageState extends State<FormFillPage> {
       final current = value != null && options.contains(value) ? value : null;
       return Container(
         decoration: BoxDecoration(
-          color: AppColors.light,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.border),
+          color: context.colors.light,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          border: Border.all(color: context.colors.border),
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 16),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
         child: DropdownButtonHideUnderline(
           child: DropdownButtonFormField<String>(
             initialValue: current,
-            decoration: const InputDecoration(border: InputBorder.none, isDense: true),
-            hint: Text('Select an option...', style: GoogleFonts.sora(fontSize: 13, color: AppColors.muted)),
-            icon: const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.navy),
+            decoration: const InputDecoration(
+              border: InputBorder.none,
+              isDense: true,
+            ),
+            hint: Text(
+              'Select an option...',
+              style: context.text.bodyMedium!.copyWith(
+                color: context.colors.muted,
+              ),
+            ),
+            icon: Icon(
+              Icons.keyboard_arrow_down_rounded,
+              color: context.colors.ink,
+            ),
             items: [
               for (final option in options)
                 DropdownMenuItem(
                   value: option,
-                  child: Text(option, style: GoogleFonts.sora(fontSize: 13, color: AppColors.text)),
+                  child: Text(
+                    option,
+                    style: context.text.bodyMedium!.copyWith(
+                      color: context.colors.text,
+                    ),
+                  ),
                 ),
             ],
             onChanged: enabled ? (v) => updateAnswer(question.id, v) : null,
@@ -1367,32 +2117,38 @@ class _FormFillPageState extends State<FormFillPage> {
 
               final formatted = withTime
                   ? '${_pad4(result.year)}-${_pad2(result.month)}-${_pad2(result.day)} '
-                      '${_pad2(result.hour)}:${_pad2(result.minute)}:00'
+                        '${_pad2(result.hour)}:${_pad2(result.minute)}:00'
                   : '${_pad4(result.year)}-${_pad2(result.month)}-${_pad2(result.day)}';
               updateAnswer(question.id, formatted);
             }
           : null,
       child: Container(
         decoration: BoxDecoration(
-          color: AppColors.light,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.border),
+          color: context.colors.light,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          border: Border.all(color: context.colors.border),
         ),
-        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+        padding: const EdgeInsets.symmetric(
+          vertical: AppSpacing.lg,
+          horizontal: AppSpacing.lg,
+        ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
               text.isEmpty ? 'Choose a date...' : text,
-              style: GoogleFonts.ibmPlexMono(
-                fontSize: 12,
+              style: context.mono.bodySmall!.copyWith(
                 fontWeight: FontWeight.w600,
-                color: text.isEmpty ? AppColors.muted : AppColors.text,
+                color: text.isEmpty
+                    ? context.colors.muted
+                    : context.colors.text,
               ),
             ),
             Icon(
-              withTime ? Icons.access_time_outlined : Icons.calendar_today_outlined,
-              color: AppColors.navy,
+              withTime
+                  ? Icons.access_time_outlined
+                  : Icons.calendar_today_outlined,
+              color: context.colors.ink,
               size: 16,
             ),
           ],
@@ -1411,10 +2167,10 @@ class _FormFillPageState extends State<FormFillPage> {
         return GestureDetector(
           onTap: enabled ? () => updateAnswer(question.id, starPos) : null,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
             child: Icon(
               filled ? Icons.star_rounded : Icons.star_border_rounded,
-              color: filled ? const Color(0xFFFFB020) : AppColors.slate,
+              color: filled ? AppColors.star : context.colors.slate,
               size: 32,
             ),
           ),
@@ -1423,26 +2179,39 @@ class _FormFillPageState extends State<FormFillPage> {
     );
   }
 
-  Widget _switchField(dynamic value, bool enabled, String onLabel, String offLabel, void Function(bool) onChanged) {
+  Widget _switchField(
+    dynamic value,
+    bool enabled,
+    String onLabel,
+    String offLabel,
+    void Function(bool) onChanged,
+  ) {
     final checked = value == true;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      decoration: BoxDecoration(color: AppColors.light, borderRadius: BorderRadius.circular(12)),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: AppSpacing.sm,
+      ),
+      decoration: BoxDecoration(
+        color: context.colors.light,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(
             value == null ? 'Not answered' : (checked ? onLabel : offLabel),
-            style: GoogleFonts.sora(
-              fontSize: 12,
+            style: context.text.bodySmall!.copyWith(
               fontWeight: FontWeight.w600,
-              color: value == null ? AppColors.muted : (checked ? AppColors.green : AppColors.muted),
+              color: value == null
+                  ? context.colors.muted
+                  : (checked ? AppColors.green : context.colors.muted),
             ),
           ),
           Switch(
             value: checked,
-            activeThumbColor: AppColors.orange,
-            activeTrackColor: AppColors.orange.withValues(alpha: 0.3),
+            activeThumbColor: context.colors.orange,
+            activeTrackColor: context.colors.orange.withValues(alpha: 0.3),
             onChanged: enabled ? onChanged : null,
           ),
         ],
@@ -1459,22 +2228,47 @@ class _FormFillPageState extends State<FormFillPage> {
   }) {
     return Container(
       decoration: BoxDecoration(
-        color: AppColors.light,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.border),
+        color: context.colors.light,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        border: Border.all(color: context.colors.border),
       ),
-      padding: EdgeInsets.symmetric(horizontal: 14, vertical: multiline ? 10 : 2),
+      padding: EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: multiline ? 10 : 2,
+      ),
       child: _DictatableTextField(
         key: ValueKey('text-${question.id}'),
-        initialText: numeric ? (value?.toString() ?? '') : (value as String? ?? ''),
+        initialText: numeric
+            ? (value?.toString() ?? '')
+            : (value as String? ?? ''),
         enabled: enabled,
         multiline: multiline,
         numeric: numeric,
         hint: question.help?.isNotEmpty == true
             ? question.help!
             : (numeric ? 'Enter value...' : 'Type here...'),
-        onChanged: (v) => updateAnswer(question.id, numeric ? num.tryParse(v) : v),
+        keywords: _dictationKeywordsFor(question),
+        onChanged: (v) =>
+            updateAnswer(question.id, numeric ? num.tryParse(v) : v),
       ),
+    );
+  }
+
+  /// Vocabulary to bias this question's dictation towards, so site terms the
+  /// speech model has never seen beat the everyday words that sound like
+  /// them. Numeric fields have no mic, so this is only ever built for the
+  /// fields that can use it.
+  List<String> _dictationKeywordsFor(Question question) {
+    final form = submission?.form;
+    if (form == null) return const [];
+    final section = form.groups(widget.projectId).firstWhere(
+      (g) => g.questions.any((q) => q.id == question.id),
+      orElse: () => const FormGroup(id: '', title: '', questions: []),
+    );
+    return dictationKeywords(
+      question,
+      formTitle: form.title,
+      sectionTitle: section.title.isEmpty ? null : section.title,
     );
   }
 
@@ -1540,157 +2334,297 @@ class _FormFillPageState extends State<FormFillPage> {
         return _tableField(question, value, enabled);
 
       case 'image':
-        return _imageField(question, value as String?, enabled);
+        return _imageField(question, enabled);
 
       case 'signature':
-        return _signatureField(question, value as String?, enabled);
+        return _signatureField(
+          question,
+          fileAnswerUrls(value).firstOrNull,
+          enabled,
+        );
 
       case 'file':
-        return _fileField(question, value as String?, enabled);
+        return _fileField(question, fileAnswerUrls(value).firstOrNull, enabled);
 
       default:
         return _textLikeField(question, value, enabled);
     }
   }
 
+  /// One question as an accordion card. Collapsed: number, title, required
+  /// mark and completion indicator. Expanded (one at a time): help text and
+  /// the question's own answer field, unchanged from before.
+  /// The questions that depend on [parentId], drawn inside its card under
+  /// its own answer field: label, help, then the field. Not numbered — they
+  /// belong to the question above. Nested dependents follow the same way.
+  List<Widget> _buildDependents(String parentId, int depth) {
+    final children = _dependents[parentId];
+    if (children == null || depth > 4) return const [];
+    return [
+      for (final child in children)
+        Container(
+          key: ValueKey('dependent-${child.id}'),
+          margin: const EdgeInsets.only(top: AppSpacing.lg),
+          padding: const EdgeInsets.only(left: AppSpacing.md),
+          decoration: BoxDecoration(
+            border: Border(
+              left: BorderSide(
+                color: context.colors.orange.withValues(alpha: 0.45),
+                width: 2,
+              ),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text.rich(
+                TextSpan(
+                  text: child.label,
+                  children: [
+                    if (child.required)
+                      TextSpan(
+                        text: ' *',
+                        style: context.text.bodyMedium!.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.red,
+                        ),
+                      ),
+                  ],
+                ),
+                style: context.text.bodyMedium!.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: context.colors.text,
+                ),
+              ),
+              if (child.help != null && child.help!.isNotEmpty) ...[
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  child.help!,
+                  style: context.text.labelLarge!.copyWith(
+                    color: context.colors.muted,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
+              ],
+              const SizedBox(height: AppSpacing.sm),
+              _questionField(
+                child,
+                answers[child.id],
+                !FieldBehaviour.parse(child.rule).readOnly && !isViewOnly,
+                FieldBehaviour.parse(child.rule).link,
+              ),
+              ..._buildDependents(child.id, depth + 1),
+            ],
+          ),
+        ),
+    ];
+  }
+
   Widget buildQuestion(Question question, int number) {
     final behaviour = FieldBehaviour.parse(question.rule);
     final enabled = !behaviour.readOnly && !isViewOnly;
+    final expanded = expandedQuestionId == question.id;
+    final answered = _hasAnswer(question);
+    // An answer always wins: a question answered after being skipped is
+    // answered, not skipped.
+    final skipped = !answered && skippedQuestionIds.contains(question.id);
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 14),
+      key: _questionKeys.putIfAbsent(question.id, GlobalKey.new),
+      margin: const EdgeInsets.only(bottom: AppSpacing.sm),
       decoration: BoxDecoration(
-        color: AppColors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.border, width: 1.5),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.navy.withValues(alpha: 0.03),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        color: context.colors.card,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(
+          color: expanded
+              ? context.colors.orange.withValues(alpha: 0.55)
+              : context.colors.border,
+        ),
+        boxShadow: expanded
+            ? AppColors.glowSubtle(context.colors.orange)
+            : null,
       ),
-      padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 28,
-                height: 28,
-                decoration: const BoxDecoration(color: AppColors.navy, shape: BoxShape.circle),
-                child: Center(
-                  child: Text(
-                    number.toString().padLeft(2, '0'),
-                    style: GoogleFonts.ibmPlexMono(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.white,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
+          Semantics(
+            button: true,
+            expanded: expanded,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(AppRadius.lg),
+              onTap: () => toggleQuestion(question),
+              child: Padding(
+                padding: const EdgeInsets.all(AppSpacing.md),
+                child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            question.label,
-                            style: GoogleFonts.sora(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.text,
-                            ),
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: expanded
+                            ? context.colors.orange
+                            : context.colors.text.withValues(alpha: 0.07),
+                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                      ),
+                      child: Center(
+                        child: Text(
+                          number.toString().padLeft(2, '0'),
+                          style: context.mono.labelLarge!.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: expanded
+                                ? AppColors.white
+                                : context.colors.text,
                           ),
                         ),
-                        if (question.required)
-                          Padding(
-                            padding: const EdgeInsets.only(left: 3, top: 1),
-                            child: Text(
-                              '*',
-                              style: GoogleFonts.sora(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.red,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    if (question.help != null && question.help!.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        question.help!,
-                        style: GoogleFonts.sora(fontSize: 11, color: AppColors.muted),
                       ),
-                    ],
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: AppSpacing.xs),
+                        child: Text.rich(
+                          TextSpan(
+                            text: question.label,
+                            children: [
+                              if (question.required)
+                                TextSpan(
+                                  text: ' *',
+                                  style: context.text.bodyLarge!.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.red,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          style: context.text.bodyLarge!.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: context.colors.text,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    _CompletionIndicator(
+                      answered: answered,
+                      skipped: skipped,
+                      required: question.required,
+                    ),
                   ],
                 ),
               ),
-            ],
+            ),
           ),
-          const SizedBox(height: 14),
-          if (!enabled) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: AppColors.light,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: AppColors.border),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.lock_outline, size: 12, color: AppColors.muted),
-                  const SizedBox(width: 4),
-                  Text(
-                    'READ ONLY',
-                    style: GoogleFonts.ibmPlexMono(
-                      fontSize: 9,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.muted,
-                      letterSpacing: 0.5,
+          // The answer field is only built while open; its value lives in
+          // [answers], so closing and reopening shows it again unchanged.
+          AnimatedSize(
+            duration: AppMotion.medium,
+            curve: AppMotion.curve,
+            alignment: Alignment.topCenter,
+            child: !expanded
+                ? const SizedBox(width: double.infinity)
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.lg,
+                      0,
+                      AppSpacing.lg,
+                      AppSpacing.lg,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Divider(height: 1, color: context.colors.border),
+                        const SizedBox(height: AppSpacing.lg),
+                        if (question.help != null &&
+                            question.help!.isNotEmpty) ...[
+                          Text(
+                            question.help!,
+                            style: context.text.labelLarge!.copyWith(
+                              color: context.colors.muted,
+                              fontWeight: FontWeight.w400,
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.sm),
+                        ],
+                        if (!enabled) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: AppSpacing.sm,
+                              vertical: AppSpacing.xs,
+                            ),
+                            decoration: BoxDecoration(
+                              color: context.colors.light,
+                              borderRadius: BorderRadius.circular(AppRadius.sm),
+                              border: Border.all(color: context.colors.border),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.lock_outline,
+                                  size: 12,
+                                  color: context.colors.muted,
+                                ),
+                                const SizedBox(width: AppSpacing.xs),
+                                Text(
+                                  'READ ONLY',
+                                  style: context.mono.labelSmall!.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: context.colors.muted,
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.sm),
+                        ],
+                        _questionField(
+                          question,
+                          answers[question.id],
+                          enabled,
+                          behaviour.link,
+                        ),
+                        ..._buildDependents(question.id, 1),
+                        // Skip belongs to the question you are looking at,
+                        // so it waits until the card is open. Nothing to
+                        // skip past on a form you can only read.
+                        if (!isViewOnly) ...[
+                          const SizedBox(height: AppSpacing.sm),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: _SkipButton(
+                              onPressed: () => skipQuestion(question),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
-          ],
-          _questionField(question, answers[question.id], enabled, behaviour.link),
+          ),
         ],
       ),
     );
   }
 
-  /// Heads a submitted draft in place of the required-fields progress —
-  /// there is no progress left to make on it.
+  /// Heads a submitted draft in place of the required-fields progress.
   Widget _buildViewOnlyBanner() {
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
+      margin: const EdgeInsets.only(bottom: AppSpacing.lg),
       decoration: BoxDecoration(
-        color: AppColors.tagGreenBg,
-        borderRadius: BorderRadius.circular(16),
+        color: context.colors.tagGreenBg,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
         border: Border.all(color: AppColors.green.withValues(alpha: 0.25)),
       ),
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(AppSpacing.lg),
       child: Row(
         children: [
           const Icon(Icons.lock_outline, size: 18, color: AppColors.green),
-          const SizedBox(width: 10),
+          const SizedBox(width: AppSpacing.sm),
           Expanded(
             child: Text(
               'Submitted — these answers are read only.',
-              style: GoogleFonts.sora(
-                fontSize: 12,
+              style: context.text.bodySmall!.copyWith(
                 fontWeight: FontWeight.w600,
                 color: AppColors.green,
               ),
@@ -1701,14 +2635,18 @@ class _FormFillPageState extends State<FormFillPage> {
     );
   }
 
-  /// Stands in for [_buildSubmitBar] on a submitted draft: nothing left to
-  /// save and nothing left to send, so the only action is back out.
+  /// Stands in for [_buildSubmitBar] on a submitted draft.
   Widget _buildViewOnlyBar() {
     return Container(
-      padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 16),
-      decoration: const BoxDecoration(
-        color: AppColors.white,
-        border: Border(top: BorderSide(color: AppColors.border)),
+      padding: EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.lg,
+        AppSpacing.lg,
+        MediaQuery.of(context).padding.bottom + 16,
+      ),
+      decoration: BoxDecoration(
+        color: context.colors.card,
+        border: Border(top: BorderSide(color: context.colors.border)),
       ),
       child: ScaleButton(
         onTap: () => Navigator.of(context).maybePop(),
@@ -1716,17 +2654,16 @@ class _FormFillPageState extends State<FormFillPage> {
         child: Container(
           height: 50,
           decoration: BoxDecoration(
-            color: AppColors.light,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppColors.border, width: 1.5),
+            color: context.colors.light,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: context.colors.border, width: 1.5),
           ),
           alignment: Alignment.center,
           child: Text(
             'Done',
-            style: GoogleFonts.sora(
-              fontSize: 15,
+            style: context.text.titleSmall!.copyWith(
               fontWeight: FontWeight.w700,
-              color: AppColors.navy,
+              color: context.colors.ink,
             ),
           ),
         ),
@@ -1734,43 +2671,49 @@ class _FormFillPageState extends State<FormFillPage> {
     );
   }
 
-  Widget _buildProgressCard(int done, int total) {
+  /// Whole-form progress as one slim line: how many are answered, how many
+  /// required are left, and a thin bar.
+  Widget _buildProgressCard(int done, int total, int requiredOpen) {
     final progress = total == 0 ? 0.0 : done / total;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      decoration: BoxDecoration(
-        color: AppColors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.border),
-      ),
-      padding: const EdgeInsets.all(16),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.lg),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                'Required fields',
-                style: GoogleFonts.sora(
-                  fontSize: 12,
+                '$done of $total answered',
+                style: context.text.bodySmall!.copyWith(
                   fontWeight: FontWeight.w600,
-                  color: AppColors.text,
+                  color: context.colors.text,
                 ),
               ),
-              Text(
-                '$done of $total done',
-                style: GoogleFonts.sora(fontSize: 12, color: AppColors.muted),
-              ),
+              const Spacer(),
+              if (requiredOpen > 0)
+                Text(
+                  requiredOpen == 1
+                      ? '1 required left'
+                      : '$requiredOpen required left',
+                  style: context.text.bodySmall!.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.yellow,
+                  ),
+                ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: AppSpacing.xs + 2),
           ClipRRect(
-            borderRadius: BorderRadius.circular(3),
+            borderRadius: BorderRadius.circular(2),
             child: LinearProgressIndicator(
               value: progress,
-              minHeight: 6,
-              backgroundColor: AppColors.light,
-              valueColor: const AlwaysStoppedAnimation(AppColors.orange),
+              minHeight: 4,
+              backgroundColor: context.colors.border,
+              valueColor: AlwaysStoppedAnimation(
+                done == total && total > 0
+                    ? AppColors.green
+                    : context.colors.orange,
+              ),
             ),
           ),
         ],
@@ -1779,100 +2722,38 @@ class _FormFillPageState extends State<FormFillPage> {
   }
 
   Widget _buildSubmitBar() {
-    final busy = isSubmitting || isSavingDraft || backgroundSynced;
+    final busy = isSubmitting || isSavingDraft;
     return Container(
-      padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 16),
-      decoration: const BoxDecoration(
-        color: AppColors.white,
-        border: Border(top: BorderSide(color: AppColors.border)),
+      padding: EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.lg,
+        AppSpacing.lg,
+        MediaQuery.of(context).padding.bottom + 16,
+      ),
+      decoration: BoxDecoration(
+        color: context.colors.card,
+        border: Border(top: BorderSide(color: context.colors.border)),
       ),
       child: Row(
         children: [
           Expanded(
-            child: ScaleButton(
-              onTap: busy ? null : saveDraft,
-              scaleBound: 0.97,
-              child: Container(
-                height: 50,
-                decoration: BoxDecoration(
-                  color: AppColors.light,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppColors.border, width: 1.5),
-                ),
-                alignment: Alignment.center,
-                child: isSavingDraft
-                    ? const SizedBox(
-                        height: 20,
-                        width: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          valueColor: AlwaysStoppedAnimation(AppColors.navy),
-                        ),
-                      )
-                    : Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            'Save Draft',
-                            style: GoogleFonts.sora(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.navy,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          const Icon(Icons.save_outlined, size: 16, color: AppColors.navy),
-                        ],
-                      ),
-              ),
+            child: AppButton(
+              label: 'Save Draft',
+              icon: Icons.save_outlined,
+              trailingIcon: true,
+              variant: AppButtonVariant.secondary,
+              loading: isSavingDraft,
+              onPressed: busy ? null : saveDraft,
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: AppSpacing.md),
           Expanded(
-            child: ScaleButton(
-              onTap: busy ? null : _confirmAndSubmit,
-              scaleBound: 0.97,
-              child: Container(
-                height: 50,
-                decoration: BoxDecoration(
-                  color: busy ? AppColors.orange.withValues(alpha: 0.5) : AppColors.orange,
-                  borderRadius: BorderRadius.circular(14),
-                  boxShadow: busy
-                      ? []
-                      : [
-                          BoxShadow(
-                            color: AppColors.orange.withValues(alpha: 0.35),
-                            blurRadius: 10,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                ),
-                alignment: Alignment.center,
-                child: isSubmitting
-                    ? const SizedBox(
-                        height: 20,
-                        width: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          valueColor: AlwaysStoppedAnimation(Colors.white),
-                        ),
-                      )
-                    : Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            'Submit',
-                            style: GoogleFonts.sora(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          const Icon(Icons.send_rounded, size: 16, color: Colors.white),
-                        ],
-                      ),
-              ),
+            child: AppButton(
+              label: 'Submit',
+              icon: Icons.send_rounded,
+              trailingIcon: true,
+              loading: isSubmitting,
+              onPressed: busy ? null : _confirmAndSubmit,
             ),
           ),
         ],
@@ -1883,91 +2764,448 @@ class _FormFillPageState extends State<FormFillPage> {
   @override
   Widget build(BuildContext context) {
     final current = submission;
-    final visible = current != null ? _visibleQuestions(current) : const <Question>[];
-    final totalRequired = visible.where((q) => q.required).length;
-    final answeredRequired =
-        visible.where((q) => q.required && _isAnswered(answers[q.id])).length;
+    final groups = current == null
+        ? const <FormGroup>[]
+        : current.form.groups(widget.projectId);
+    // Only groups with something to show; hidden questions are skipped.
+    final groupViews = <({FormGroup group, List<Question> visible})>[];
+    for (final g in groups) {
+      final v = _visibleOf(g.questions);
+      if (v.isNotEmpty) groupViews.add((group: g, visible: v));
+    }
+    // The section on show: the one picked, else the first with questions.
+    final selectedIndex = groupViews.isEmpty
+        ? -1
+        : groupViews
+              .indexWhere((gv) => gv.group.id == selectedGroupId)
+              .clamp(0, groupViews.length - 1);
+    final selectedView = selectedIndex < 0 ? null : groupViews[selectedIndex];
+    // Progress covers the whole form, not just the section on show.
+    final List<Question> visible = current == null
+        ? const []
+        : groups.isEmpty
+        ? _visibleOf(current.form.questions)
+        : [for (final gv in groupViews) ...gv.visible];
+    final List<Question> shown = selectedView?.visible ?? visible;
+    // A question whose depends_on points at another question on show goes
+    // inside that question's card; everything else is a numbered item.
+    final shownIds = {for (final q in shown) q.id};
+    final dependents = <String, List<Question>>{};
+    final topLevel = <Question>[];
+    for (final q in shown) {
+      final d = parseDependsOn(q.rule);
+      if (d != null &&
+          d.questionCode != q.id &&
+          shownIds.contains(d.questionCode)) {
+        dependents.putIfAbsent(d.questionCode, () => []).add(q);
+      } else {
+        topLevel.add(q);
+      }
+    }
+    _dependents = dependents;
+    _topLevel = topLevel;
+    final answeredCount = visible.where((q) => _hasAnswer(q)).length;
+    final requiredOpen = visible
+        .where((q) => q.required && !_hasAnswer(q))
+        .length;
 
     return PopScope(
-      canPop: !hasUnsavedEdits,
+      // Always intercepted: leaving is what commits the fill to this
+      // device's draft row, so the pop happens after that write.
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _confirmLeave();
+        if (!didPop) _saveLocallyAndLeave();
       },
       child: Scaffold(
-      backgroundColor: AppColors.light,
-      body: Column(
-        children: [
-          Container(
-            color: AppColors.navy,
-            child: Column(
-              children: [
-                SizedBox(height: MediaQuery.of(context).padding.top + 8),
-                AppNavBar(
-                  title: current?.form.title ?? widget.formTitle ?? 'Draft',
-                  breadcrumb: current != null ? 'FORM · ${current.form.id}' : null,
-                  onBack: () => Navigator.of(context).maybePop(),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: isLoading
-                ? const Center(child: CircularProgressIndicator(color: AppColors.navy))
-                : errorMessage != null
-                    ? ErrorStateView(
-                        message: errorMessage!,
-                        onRetry: widget.resumeLocalId != null
-                            ? () => _resumeDraft(widget.resumeLocalId!)
-                            : openForm,
-                      )
-                    : current == null
-                        ? const SizedBox.shrink()
-                        : ListView(
-                            padding: const EdgeInsets.all(16),
-                            children: [
-                              if (isViewOnly)
-                                _buildViewOnlyBanner()
-                              else if (totalRequired > 0)
-                                _buildProgressCard(answeredRequired, totalRequired),
-                              for (var i = 0; i < visible.length; i++)
-                                buildQuestion(visible[i], i + 1),
-                              if (backgroundSynced)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 4),
-                                  child: Text(
-                                    'Already submitted — further edits here would start a new draft.',
-                                    textAlign: TextAlign.center,
-                                    style: GoogleFonts.sora(fontSize: 12, color: AppColors.muted),
-                                  ),
-                                ),
-                              if (isScratch)
-                                Center(
-                                  child: TextButton.icon(
-                                    onPressed: (isSubmitting || isSavingDraft) ? null : _confirmAndClear,
-                                    icon: const Icon(Icons.delete_outline, size: 18),
-                                    label: const Text('Clear form'),
-                                    style: TextButton.styleFrom(foregroundColor: AppColors.red),
-                                  ),
+        backgroundColor: context.colors.light,
+        body: Column(
+          children: [
+            Container(
+              color: context.colors.navy,
+              child: Column(
+                children: [
+                  SizedBox(height: MediaQuery.of(context).padding.top + 8),
+                  AppNavBar(
+                    title: current?.form.title ?? widget.formTitle ?? 'Draft',
+                    breadcrumb: current != null
+                        ? 'FORM · ${current.form.id}'
+                        : null,
+                    onBack: () => Navigator.of(context).maybePop(),
+                    trailing: groupViews.length > 1
+                        ? FormSectionPicker(
+                            selectedId: selectedView?.group.id,
+                            onSelected: selectSection,
+                            sections: [
+                              for (final gv in groupViews)
+                                SectionOption(
+                                  id: gv.group.id,
+                                  title: gv.group.title,
+                                  answered: gv.visible
+                                      .where((q) => _hasAnswer(q))
+                                      .length,
+                                  total: gv.visible.length,
+                                  requiredOpen: gv.visible
+                                      .where(
+                                        (q) => q.required && !_hasAnswer(q),
+                                      )
+                                      .length,
+                                  skipped: _skippedIn(gv.visible),
                                 ),
                             ],
+                          )
+                        : null,
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: isLoading
+                  ? Center(
+                      child: CircularProgressIndicator(
+                        color: context.colors.navy,
+                      ),
+                    )
+                  : errorMessage != null
+                  ? ErrorStateView(
+                      message: errorMessage!,
+                      onRetry: widget.resumeLocalId != null
+                          ? () => _resumeDraft(widget.resumeLocalId!)
+                          : openForm,
+                    )
+                  : current == null
+                  ? const SizedBox.shrink()
+                  : ListView(
+                      controller: _listController,
+                      padding: const EdgeInsets.all(AppSpacing.lg),
+                      children: [
+                        if (isViewOnly) _buildViewOnlyBanner(),
+                        if (!isViewOnly && visible.isNotEmpty)
+                          _buildProgressCard(
+                            answeredCount,
+                            visible.length,
+                            requiredOpen,
                           ),
-          ),
-        ],
-      ),
-      bottomNavigationBar: (isLoading || errorMessage != null || current == null)
-          ? null
-          : isViewOnly
-              ? _buildViewOnlyBar()
-              : _buildSubmitBar(),
+                        if (selectedView != null)
+                          FormSectionHeader(
+                            title: selectedView.group.title,
+                            position: selectedIndex + 1,
+                            count: groupViews.length,
+                            skippedCount: _skippedIn(selectedView.visible),
+                            // Nothing left to wave past once every question
+                            // is either answered or already skipped.
+                            onSkipSection:
+                                isViewOnly ||
+                                    _nothingLeftToSkip(selectedView.visible)
+                                ? null
+                                : () => skipSection(
+                                    selectedView.group.id,
+                                    selectedView.visible,
+                                    selectedIndex < groupViews.length - 1
+                                        ? groupViews[selectedIndex + 1].group.id
+                                        : null,
+                                  ),
+                          ),
+                        // Only ever rendered inside the section it belongs
+                        // to, so skipping one section never puts a notice
+                        // over the next one's questions.
+                        if (selectedView != null &&
+                            _pendingUndoIn(selectedView) > 0)
+                          SectionSkipBanner(
+                            count: _pendingUndoIn(selectedView),
+                            onUndo: () =>
+                                undoSectionSkip(selectedView.group.id),
+                            onDismiss: () => dismissSectionSkip(
+                              selectedView.group.id,
+                            ),
+                          ),
+                        for (var i = 0; i < topLevel.length; i++)
+                          buildQuestion(topLevel[i], i + 1),
+                        if (selectedView != null && groupViews.length > 1)
+                          SectionNavButtons(
+                            previousTitle: selectedIndex > 0
+                                ? groupViews[selectedIndex - 1].group.title
+                                : null,
+                            nextTitle: selectedIndex < groupViews.length - 1
+                                ? groupViews[selectedIndex + 1].group.title
+                                : null,
+                            onPrevious: () => selectSection(
+                              groupViews[selectedIndex - 1].group.id,
+                            ),
+                            onNext: () => selectSection(
+                              groupViews[selectedIndex + 1].group.id,
+                            ),
+                          ),
+                        if (backgroundSynced)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Text(
+                              'Already submitted — further edits here would start a new draft.',
+                              textAlign: TextAlign.center,
+                              style: context.text.bodySmall,
+                            ),
+                          ),
+                        if (isScratch)
+                          Center(
+                            child: TextButton.icon(
+                              onPressed: (isSubmitting || isSavingDraft)
+                                  ? null
+                                  : _confirmAndClear,
+                              icon: const Icon(Icons.delete_outline, size: 16),
+                              label: const Text('Clear form'),
+                              style: TextButton.styleFrom(
+                                foregroundColor: context.colors.muted,
+                                textStyle: context.text.bodySmall,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+            ),
+          ],
+        ),
+        bottomNavigationBar:
+            (isLoading || errorMessage != null || current == null)
+            ? null
+            : isViewOnly
+            ? _buildViewOnlyBar()
+            : _buildSubmitBar(),
       ),
     );
+  }
+
+  /// How many questions the section's pending Undo would put back: the
+  /// ones its last batch marked that are still skipped and unanswered.
+  /// Zero means there is nothing to offer, so no banner.
+  int _pendingUndoIn(({FormGroup group, List<Question> visible}) view) {
+    final marked = sectionSkipBatches[view.group.id];
+    if (marked == null) return 0;
+    final ids = marked.toSet();
+    return view.visible
+        .where((q) => ids.contains(q.id) && !_hasAnswer(q))
+        .length;
+  }
+
+  /// How many of [questions] are still unanswered and marked as skipped.
+  int _skippedIn(List<Question> questions) => questions
+      .where((q) => !_hasAnswer(q) && skippedQuestionIds.contains(q.id))
+      .length;
+
+  /// True once every one of [questions] is answered or already skipped, so
+  /// "Skip section" would have nothing left to do.
+  bool _nothingLeftToSkip(List<Question> questions) => questions.every(
+    (q) => _hasAnswer(q) || skippedQuestionIds.contains(q.id),
+  );
+
+  /// [questions] minus hidden ones and those whose `depends_on` condition
+  /// isn't met by the current answers (from any set).
+  List<Question> _visibleOf(Iterable<Question> questions) {
+    final result = <Question>[];
+    for (final q in questions) {
+      final behaviour = FieldBehaviour.parse(q.rule);
+      if (behaviour.hidden) continue;
+      if (behaviour.dependsOn.isNotEmpty &&
+          !dependsMet(behaviour.dependsOn, answers)) {
+        continue;
+      }
+      result.add(q);
+    }
+    return result;
+  }
+
+  void selectSection(String id) {
+    if (id == selectedGroupId) return;
+    setState(() {
+      selectedGroupId = id;
+      expandedQuestionId = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_listController.hasClients) _listController.jumpTo(0);
+    });
+  }
+
+  /// Opens [question] (closing any other) or closes it if already open, then
+  /// scrolls it into view so the answer field isn't left below the fold.
+  void toggleQuestion(Question question) {
+    final opening = expandedQuestionId != question.id;
+    setState(() => expandedQuestionId = opening ? question.id : null);
+    if (!opening) return;
+    _revealQuestion(question);
+  }
+
+  /// Marks [question] skipped and opens the next one in the section.
+  /// Nothing is recorded as an answer: a skipped question is still
+  /// unanswered, still counts in "required left" and still holds up
+  /// Submit -- this is a way past a question you can't answer yet.
+  /// On the last question there is nothing to move to, so it just closes.
+  ///
+  /// A question that already holds an answer asks first. Skipped and
+  /// answered are opposites -- the row shows the tick, not the mark -- so
+  /// skipping one that has an answer means clearing it, and that is not
+  /// something to do to somebody's typing without asking.
+  Future<void> skipQuestion(Question question) async {
+    if (_hasAnswer(question)) {
+      final confirmed = await _confirmSkipAnswered();
+      if (confirmed != true || !mounted) return;
+      await _clearAnswerFor(question);
+      if (!mounted) return;
+    }
+
+    final at = _topLevel.indexWhere((q) => q.id == question.id);
+    final next = at >= 0 && at + 1 < _topLevel.length
+        ? _topLevel[at + 1]
+        : null;
+    setState(() {
+      skippedQuestionIds.add(question.id);
+      expandedQuestionId = next?.id;
+    });
+    _persistSkips();
+    if (next != null) _revealQuestion(next);
+  }
+
+  Future<bool?> _confirmSkipAnswered() => showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Skip this question?'),
+      content: const Text(
+        'You have already answered this one. Skipping it will erase that '
+        'answer.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('No'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Yes'),
+        ),
+      ],
+    ),
+  );
+
+  /// Empties [question] completely: its saved value, any file or photo
+  /// still queued for it, and the queued uploads themselves, so nothing
+  /// it once held reaches the server.
+  Future<void> _clearAnswerFor(Question question) async {
+    final draft = submission?.name;
+    if (draft != null) {
+      await OutboxDatabase.instance.cancelUpload(draft, question.id);
+      await OutboxSync.instance.refreshPendingCount();
+      if (!mounted) return;
+    }
+    setState(() {
+      pendingUploadPaths.remove(question.id);
+      pendingPhotoPaths.remove(question.id);
+    });
+    // Goes through updateAnswer so the draft row and the hidden-question
+    // sweep both see it, exactly as clearing the field by hand would.
+    updateAnswer(question.id, null);
+  }
+
+  /// The line sent with a submission so the approver can see what was
+  /// stepped past. Skips are a note to the user and live only on this
+  /// device, so without this they would never leave the phone; the
+  /// workflow comment is the one channel that already reaches the
+  /// approver without the server needing to know about skips at all.
+  /// Null when nothing was skipped, so an ordinary submission carries no
+  /// comment it didn't have before.
+  String? _skipNote() {
+    final form = submission?.form;
+    if (form == null || skippedQuestionIds.isEmpty) return null;
+
+    // Only questions actually on show and still unanswered: a skip the
+    // user went back and answered is not worth reporting, and neither is
+    // one on a question a depends_on rule has since hidden.
+    final visible = _visibleOf(form.questions);
+    final reported = [
+      for (final q in visible)
+        if (!q.isSection &&
+            !_hasAnswer(q) &&
+            skippedQuestionIds.contains(q.id))
+          q,
+    ];
+    if (reported.isEmpty) return null;
+
+    final answerable = visible.where((q) => !q.isSection).length;
+    final lines = [
+      'Skipped ${reported.length} of $answerable questions:',
+      for (final q in reported) '- ${_shortLabel(q)}',
+    ];
+    return lines.join('\n');
+  }
+
+  /// A question's label on one line, cut short so a form of long checklist
+  /// sentences still produces a comment somebody can read.
+  static String _shortLabel(Question question) {
+    final label = question.label.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (label.length <= 70) return label;
+    return '${label.substring(0, 69)}\u2026';
+  }
+
+  /// Marks every question in the section still without an answer as skipped
+  /// and moves on to [nextGroupId]. Answers already given are left alone, so
+  /// this never undoes work. Like a single Skip it records nothing: the
+  /// section's required questions still hold up Submit. On the last section
+  /// there is nowhere to go, so it just closes whatever is open.
+  void skipSection(
+    String groupId,
+    List<Question> questions,
+    String? nextGroupId,
+  ) {
+    // Only the ones this tap actually skips, so Undo puts back exactly
+    // what it took and leaves earlier single skips standing.
+    final marked = [
+      for (final q in questions)
+        if (!_hasAnswer(q) && !skippedQuestionIds.contains(q.id)) q.id,
+    ];
+    if (marked.isEmpty) return;
+
+    setState(() {
+      skippedQuestionIds.addAll(marked);
+      sectionSkipBatches[groupId] = marked;
+      expandedQuestionId = null;
+    });
+    _persistSkips();
+    if (nextGroupId != null) selectSection(nextGroupId);
+  }
+
+  /// Drops [groupId]'s Undo offer, leaving the skip marks themselves.
+  void dismissSectionSkip(String groupId) {
+    if (sectionSkipBatches.remove(groupId) == null) return;
+    setState(() {});
+    _persistSkips();
+  }
+
+  /// Puts back everything the last "Skip section" on [groupId] marked.
+  void undoSectionSkip(String groupId) {
+    final marked = sectionSkipBatches[groupId];
+    if (marked == null) return;
+    setState(() {
+      skippedQuestionIds.removeAll(marked);
+      sectionSkipBatches.remove(groupId);
+    });
+    _persistSkips();
+  }
+
+  /// Scrolls [question] into view once the card has had time to open: the
+  /// card's own height changes first, so measuring before that lands short.
+  void _revealQuestion(Question question) {
+    Future<void>.delayed(const Duration(milliseconds: 280), () {
+      final ctx = _questionKeys[question.id]?.currentContext;
+      if (ctx == null || !ctx.mounted) return;
+      Scrollable.ensureVisible(
+        ctx,
+        duration: AppMotion.slow,
+        curve: AppMotion.curve,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    });
   }
 }
 
 /// Text answer field that owns its controller so dictated text can be
-/// appended; shows a mic button for editable string (text/textarea) fields only.
-/// Numeric fields have none — the small on-device model is too unreliable
-/// for digits.
+/// appended. Shows a mic button for editable text and textarea fields only.
+/// Numeric fields have none.
 class _DictatableTextField extends StatefulWidget {
   const _DictatableTextField({
     super.key,
@@ -1977,6 +3215,7 @@ class _DictatableTextField extends StatefulWidget {
     required this.numeric,
     required this.hint,
     required this.onChanged,
+    this.keywords = const [],
   });
 
   final String initialText;
@@ -1986,13 +3225,17 @@ class _DictatableTextField extends StatefulWidget {
   final String hint;
   final ValueChanged<String> onChanged;
 
+  /// Passed through to the mic button — see [dictationKeywords].
+  final List<String> keywords;
+
   @override
   State<_DictatableTextField> createState() => _DictatableTextFieldState();
 }
 
 class _DictatableTextFieldState extends State<_DictatableTextField> {
-  late final TextEditingController _controller =
-      TextEditingController(text: widget.initialText);
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialText,
+  );
 
   @override
   void dispose() {
@@ -2010,8 +3253,9 @@ class _DictatableTextFieldState extends State<_DictatableTextField> {
   @override
   Widget build(BuildContext context) {
     return Row(
-      crossAxisAlignment:
-          widget.multiline ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+      crossAxisAlignment: widget.multiline
+          ? CrossAxisAlignment.start
+          : CrossAxisAlignment.center,
       children: [
         Expanded(
           child: TextField(
@@ -2021,24 +3265,131 @@ class _DictatableTextFieldState extends State<_DictatableTextField> {
             keyboardType: widget.numeric
                 ? const TextInputType.numberWithOptions(decimal: true)
                 : TextInputType.text,
-            style: GoogleFonts.sora(
-              fontSize: 13,
-              color: widget.enabled ? AppColors.text : AppColors.muted,
+            style: context.text.bodyMedium!.copyWith(
+              color: widget.enabled
+                  ? context.colors.text
+                  : context.colors.muted,
             ),
             decoration: InputDecoration(
               hintText: widget.hint,
-              hintStyle: GoogleFonts.sora(fontSize: 13, color: AppColors.muted),
+              hintStyle: context.text.bodyMedium!.copyWith(
+                color: context.colors.muted,
+              ),
               border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              disabledBorder: InputBorder.none,
+              filled: false,
               isDense: true,
+              contentPadding: const EdgeInsets.symmetric(vertical: 12),
             ),
             onChanged: widget.onChanged,
           ),
         ),
         if (!widget.numeric && widget.enabled) ...[
-          const SizedBox(width: 4),
-          MicDictationButton(onTranscribed: _appendDictation),
+          const SizedBox(width: AppSpacing.xs),
+          MicDictationButton(
+            onTranscribed: _appendDictation,
+            keywords: widget.keywords,
+          ),
         ],
       ],
+    );
+  }
+}
+
+/// The "Skip" at the foot of an opened question: moves on to the next one
+/// without touching this one's answer.
+class _SkipButton extends StatelessWidget {
+  const _SkipButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextButton(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        foregroundColor: context.colors.muted,
+        textStyle: context.text.bodySmall!.copyWith(
+          fontWeight: FontWeight.w600,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+        // Narrower than a stock TextButton so it fits beside the tick,
+        // but still tall enough to be a comfortable tap target.
+        minimumSize: const Size(0, 36),
+        visualDensity: VisualDensity.compact,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      child: const Text('Skip'),
+    );
+  }
+}
+
+/// Small status mark on a question card: a green check once it has an
+/// answer, a grey "Skipped" once the user has stepped past it, and nothing
+/// at all while it is simply still open.
+class _CompletionIndicator extends StatelessWidget {
+  const _CompletionIndicator({
+    required this.answered,
+    required this.skipped,
+    required this.required,
+  });
+
+  final bool answered;
+  final bool skipped;
+  final bool required;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!answered) {
+      // The red * on the label already says "required", so a question
+      // nobody has been past yet shows nothing here.
+      if (!skipped) {
+        return Semantics(
+          label: required ? 'Required, not answered' : 'Not answered',
+          child: const SizedBox(width: 24, height: 24),
+        );
+      }
+      return Semantics(
+        label: required ? 'Skipped, still required' : 'Skipped',
+        excludeSemantics: true,
+        child: Container(
+          height: 24,
+          margin: const EdgeInsets.only(top: 2),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+          decoration: BoxDecoration(
+            color: context.colors.text.withValues(alpha: 0.07),
+            borderRadius: BorderRadius.circular(AppRadius.sm),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            'Skipped',
+            style: context.text.labelSmall!.copyWith(
+              fontWeight: FontWeight.w700,
+              color: context.colors.muted,
+            ),
+          ),
+        ),
+      );
+    }
+    return Semantics(
+      label: 'Answered',
+      excludeSemantics: true,
+      child: Container(
+        width: 24,
+        height: 24,
+        margin: const EdgeInsets.only(top: 2),
+        decoration: const BoxDecoration(
+          color: AppColors.green,
+          shape: BoxShape.circle,
+        ),
+        child: const Icon(
+          Icons.check_rounded,
+          size: 14,
+          color: AppColors.white,
+        ),
+      ),
     );
   }
 }

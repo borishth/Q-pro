@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
+import 'package:q_pro/core/widgets/app_card.dart';
+import 'package:q_pro/core/widgets/skeleton.dart';
 
 import '../../../core/network/app_errors.dart';
 import '../../../core/network/session.dart';
@@ -51,7 +53,11 @@ class _FormSubmissionsPageState extends State<FormSubmissionsPage> {
     try {
       final loaded = await guard(
         context,
-        () => infrive.getSubmissions(form: widget.formId, stage: widget.stageId, limit: 50),
+        () => infrive.getSubmissions(
+          form: widget.formId,
+          stage: widget.stageId,
+          limit: 50,
+        ),
       );
       if (!mounted) return;
       setState(() {
@@ -79,49 +85,49 @@ class _FormSubmissionsPageState extends State<FormSubmissionsPage> {
   }
 
   Widget buildRow(SubmissionRow row) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: AppColors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.border),
+    return AppCard(
+      onTap: () => openSubmission(row),
+      margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: AppSpacing.md,
       ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => openSubmission(row),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              const Icon(Icons.description_outlined, color: AppColors.navy, size: 18),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      row.status,
-                      style: GoogleFonts.sora(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.text,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      [
-                        if (row.submittedBy != null) row.submittedBy!,
-                        if (row.modified != null) row.modified!,
-                      ].join(' · '),
-                      style: GoogleFonts.sora(fontSize: 11, color: AppColors.muted),
-                    ),
-                  ],
+      radius: AppRadius.md,
+      child: Row(
+        children: [
+          Icon(Icons.description_outlined, color: context.colors.ink, size: 18),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  row.status,
+                  style: context.text.bodyMedium!.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: context.colors.text,
+                  ),
                 ),
-              ),
-              const Icon(Icons.chevron_right_rounded, color: AppColors.slate, size: 18),
-            ],
+                const SizedBox(height: 2),
+                Text(
+                  [
+                    if (row.submittedBy != null) row.submittedBy!,
+                    if (row.modified != null) row.modified!,
+                  ].join(' · '),
+                  style: context.text.labelLarge!.copyWith(
+                    color: context.colors.muted,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
+          Icon(
+            Icons.chevron_right_rounded,
+            color: context.colors.slate,
+            size: 18,
+          ),
+        ],
       ),
     );
   }
@@ -129,11 +135,11 @@ class _FormSubmissionsPageState extends State<FormSubmissionsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.light,
+      backgroundColor: context.colors.light,
       body: Column(
         children: [
           Container(
-            color: AppColors.navy,
+            color: context.colors.navy,
             child: Column(
               children: [
                 SizedBox(height: MediaQuery.of(context).padding.top + 8),
@@ -146,7 +152,7 @@ class _FormSubmissionsPageState extends State<FormSubmissionsPage> {
                       width: 36,
                       height: 36,
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.12),
+                        color: AppColors.white.withValues(alpha: 0.12),
                         shape: BoxShape.circle,
                       ),
                       child: const Icon(
@@ -161,30 +167,32 @@ class _FormSubmissionsPageState extends State<FormSubmissionsPage> {
             ),
           ),
           Expanded(
-            child: isLoading
-                ? const Center(child: CircularProgressIndicator(color: AppColors.navy))
-                : errorMessage != null
-                    ? ErrorStateView(
-                        message: errorMessage!,
-                        onRetry: fetchRows,
-                      )
-                    : rows.isEmpty
-                        ? Center(
-                            child: Text(
-                              'No submissions yet for this form.',
-                              style: GoogleFonts.sora(fontSize: 13, color: AppColors.muted),
-                            ),
-                          )
-                        : RefreshIndicator(
-                            color: AppColors.navy,
-                            backgroundColor: AppColors.white,
-                            onRefresh: fetchRows,
-                            child: ListView(
-                              physics: const AlwaysScrollableScrollPhysics(),
-                              padding: const EdgeInsets.all(16),
-                              children: [for (final row in rows) buildRow(row)],
-                            ),
-                          ),
+            child: AnimatedSwitcher(
+              duration: AppMotion.medium,
+              switchInCurve: AppMotion.curve,
+              switchOutCurve: AppMotion.curve,
+              child: isLoading
+                  ? const SkeletonList(semanticLabel: 'Loading submissions')
+                  : errorMessage != null
+                  ? ErrorStateView(message: errorMessage!, onRetry: fetchRows)
+                  : rows.isEmpty
+                  ? EmptyStateView(
+                      icon: Icons.description_outlined,
+                      title: 'No submissions yet',
+                      body: 'Submissions for this form will appear here.',
+                      onRetry: fetchRows,
+                    )
+                  : RefreshIndicator(
+                      color: context.colors.ink,
+                      backgroundColor: context.colors.card,
+                      onRefresh: fetchRows,
+                      child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.all(AppSpacing.lg),
+                        children: [for (final row in rows) buildRow(row)],
+                      ),
+                    ),
+            ),
           ),
         ],
       ),

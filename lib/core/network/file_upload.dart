@@ -47,9 +47,9 @@ Future<String> uploadAttachment(
 
   final response = await http.Response.fromStream(await request.send());
   if (response.statusCode < 200 || response.statusCode >= 300) {
-    throw HttpException(
-      'Upload failed (HTTP ${response.statusCode}).',
-      uri: request.url,
+    throw UploadRejected(
+      response.statusCode,
+      _serverReason(response.body),
     );
   }
 
@@ -61,3 +61,57 @@ Future<String> uploadAttachment(
   }
   return url;
 }
+
+/// The server answered an upload with an error status. Carries the status so
+/// the outbox can tell a refusal (4xx: the file or request is wrong, retrying
+/// won't help) from a temporary fault (5xx, 408, 429), and the server's own
+/// reason so the user sees why.
+class UploadRejected implements Exception {
+  const UploadRejected(this.statusCode, this.reason);
+
+  final int statusCode;
+  final String reason;
+
+  @override
+  String toString() {
+    final why = switch (statusCode) {
+      413 => 'The file is too large for the server to accept',
+      _ => reason.isEmpty ? 'The server refused the file' : reason,
+    };
+    return '$why (upload, HTTP $statusCode)';
+  }
+}
+
+/// The readable part of a Frappe error body: the first `_server_messages`
+/// entry, else `exception`, else `message`, else the start of the body.
+String _serverReason(String body) {
+  try {
+    final json = jsonDecode(body);
+    if (json is Map) {
+      final serverMessages = json['_server_messages'];
+      if (serverMessages is String) {
+        final list = jsonDecode(serverMessages);
+        if (list is List && list.isNotEmpty) {
+          final first = list.first;
+          final inner = first is String ? jsonDecode(first) : first;
+          final msg = inner is Map ? inner['message'] : inner;
+          if (msg != null && '$msg'.trim().isNotEmpty) return _plain('$msg');
+        }
+      }
+      for (final key in ['exception', 'message']) {
+        final v = json[key];
+        if (v is String && v.trim().isNotEmpty) return _plain(v);
+      }
+    }
+  } catch (_) {
+    // Not JSON (an nginx or Cloudflare error page): fall through.
+  }
+  final text = _plain(body);
+  return text.length > 160 ? '${text.substring(0, 160)}…' : text;
+}
+
+/// Strips HTML tags and collapses whitespace.
+String _plain(String s) => s
+    .replaceAll(RegExp(r'<[^>]*>'), ' ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();

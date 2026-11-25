@@ -42,6 +42,10 @@ dependencies:
   connectivity_plus: ^7.3.1
   sqflite: ^2.4.4+2
   file_picker: ^11.0.3
+  # Hands a downloaded attachment to the phone's own viewer: the app has
+  # no PDF renderer, and the download endpoint needs session headers no
+  # external browser would send, so the bytes are fetched then opened.
+  open_filex: ^4.7.0
   google_fonts: ^6.2.1
   intl: ^0.20.3
 
@@ -55,9 +59,19 @@ dependencies:
   # Re-encoding the stamped canvas as JPEG; dart:ui only writes PNG.
   image: ^4.12.0
 
-  # Offline voice dictation (mic -> .wav -> on-device Whisper)
+  # Offline voice dictation (mic -> .wav -> on-device Whistle).
+  #
+  # Whistle is Cactus' 16.9 MB speech-to-text model, run through the Cactus
+  # 4.0.0 engine over FFI (see core/services/cactus_engine.dart). The engine
+  # ships as a prebuilt archive vendored into the platform folders, so there
+  # is no pub package for it — only `ffi` for the bindings.
+  #
+  # It replaced whisper_ggml + a 141 MB ggml-base.en.bin: the model loads
+  # from memory rather than a copied file, takes the recorder's 16 kHz mono
+  # PCM directly (so no ffmpeg re-encode), and accepts per-question keyword
+  # biasing, which is where most of the accuracy on form answers comes from.
   record: ^7.1.1
-  whisper_ggml: ^2.6.0
+  ffi: ^2.1.3
   permission_handler: ^12.0.1
   path_provider: ^2.1.3
   shared_preferences: ^2.5.5
@@ -85,6 +99,45 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  # Bundled with the app (not downloaded at runtime) so the fonts work
+  # offline and every weight resolves to its real file. Both are SIL Open
+  # Font License fonts; the licences sit next to the files.
+  fonts:
+    - family: Sora
+      fonts:
+        - asset: assets/fonts/Sora-400.ttf
+          weight: 400
+        - asset: assets/fonts/Sora-500.ttf
+          weight: 500
+        - asset: assets/fonts/Sora-600.ttf
+          weight: 600
+        - asset: assets/fonts/Sora-700.ttf
+          weight: 700
+        - asset: assets/fonts/Sora-800.ttf
+          weight: 800
+    - family: IBMPlexMono
+      fonts:
+        - asset: assets/fonts/IBMPlexMono-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/IBMPlexMono-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/IBMPlexMono-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/IBMPlexMono-Bold.ttf
+          weight: 700
+    # The welcome screen's typeface: IBM Plex Sans, the sans-serif partner of
+    # the Plex Mono labels. Same SIL Open Font License; licence beside it.
+    - family: IBMPlexSans
+      fonts:
+        - asset: assets/fonts/IBMPlexSans-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/IBMPlexSans-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/IBMPlexSans-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/IBMPlexSans-Bold.ttf
+          weight: 700
 
   # To add assets to your application, add an assets section, like this:
   assets:
@@ -120,5 +173,15 @@ flutter:
 flutter_launcher_icons:
   android: true
   ios: true
-  image_path: "assets/images/logo.png"
+  # The logo trimmed of its padding so it fills the icon (logo.png has wide
+  # white margins, which made the launcher icon look small).
+  image_path: "assets/images/app_icon.png"
+  # Android 8+ adaptive icon: the launcher crops it to its own shape, so the
+  # foreground keeps the logo inside the safe circle.
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/images/app_icon_foreground.png"
+  # The foreground image already keeps the logo inside the safe circle, so no
+  # extra inset: the tool's default (16%) would shrink it a second time.
+  adaptive_icon_foreground_inset: 0
+  remove_alpha_ios: true
   min_sdk_android: 21

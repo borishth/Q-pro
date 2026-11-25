@@ -1,45 +1,121 @@
 import 'package:flutter/material.dart';
 
-/// Design tokens ported from the ConstructionHub design system so q_pro's
-/// screens read as one consistent product instead of default Material.
+import 'app_palette.dart';
+
+export 'app_palette.dart';
+export 'app_tokens.dart';
+
+/// Colour tokens.
+///
+/// Colours that change between light and dark mode live in [AppPalette]
+/// (one light and one dark instance, registered on the two ThemeData).
+/// Widgets read those with `context.colors` so they follow the theme.
+/// The static getters here mirror the active palette for the few places
+/// that have no BuildContext (painters, top-level helpers, ThemeData).
+///
+/// The constants below are the same in every mode.
 class AppColors {
   AppColors._();
 
-  // Primary palette
-  static const Color navy = Color(0xFF0A192F);
-  static const Color navy2 = Color(0xFF0F2340);
-  static const Color navy3 = Color(0xFF1A3A5C);
+  /// True while the phone is in dark mode. Kept in sync by `QCloneApp`.
+  static bool isDark = false;
 
-  static const Color orange = Color(0xFFFF6B00);
-  static const Color orange2 = Color(0xFFE85F00);
+  static AppPalette get _p => isDark ? AppPalette.dark_ : AppPalette.light_;
 
-  // Neutral
-  static const Color slate = Color(0xFF8B9DB5);
-  static const Color light = Color(0xFFF4F6F9);
+  // ---- Mode-dependent (mirrors of the active AppPalette) ---------------
+  static Color get navy => _p.navy;
+  static Color get navy2 => _p.navy2;
+  static Color get navy3 => _p.navy3;
+  static Color get ink => _p.ink;
+  static Color get orange => _p.orange;
+  static Color get orange2 => _p.orange2;
+  static Color get onAccent => _p.onAccent;
+  static Color get slate => _p.slate;
+  static Color get light => _p.light;
+  static Color get card => _p.card;
+  static Color get background => _p.background;
+  static Color get text => _p.text;
+  static Color get muted => _p.muted;
+  static Color get border => _p.border;
+  static Color get heading => _p.heading;
+  static Color get subtle => _p.subtle;
+  static Color get tagGreenBg => _p.tagGreenBg;
+  static Color get tagYellowBg => _p.tagYellowBg;
+  static Color get tagRedBg => _p.tagRedBg;
+  static List<Color> get gradientNavy => _p.gradientNavy;
+  static List<BoxShadow> get softShadow => _p.softShadow;
+
+  // ---- Same in every mode ----------------------------------------------
+  /// Pure white: text and icons on bars, photos and coloured fills.
   static const Color white = Color(0xFFFFFFFF);
-  static const Color background = Color(0xFFE8ECF1);
 
-  // Semantic
-  static const Color green = Color(0xFF1A9E5C);
-  static const Color yellow = Color(0xFFD4A017);
-  static const Color red = Color(0xFFC0392B);
+  /// Pure black: primary buttons that stay black in every mode.
+  static const Color black = Color(0xFF000000);
 
-  // Text
-  static const Color text = Color(0xFF1A2B3C);
-  static const Color muted = Color(0xFF6B7C93);
-  static const Color border = Color(0xFFDCE3ED);
+  // Status (the same across any palette).
+  /// Success / approved.
+  static const Color green = Color(0xFF16A34A);
 
-  // Tag backgrounds
-  static const Color tagGreenBg = Color(0xFFE8F5ED);
-  static const Color tagYellowBg = Color(0xFFFEF8E7);
-  static const Color tagRedBg = Color(0xFFFDECEA);
+  /// Warning / pending.
+  static const Color yellow = Color(0xFFF59E0B);
+
+  /// Error / rework.
+  static const Color red = Color(0xFFDC2626);
+
+  /// Info / neutral notices.
+  static const Color info = Color(0xFF2563EB);
+
+  /// Marks anything that is a form (icon chips, "start form" buttons).
+  static const Color formAccent = Color(0xFF7C3AED);
+
+  /// Sky blue used for "approval" and informational highlights.
+  static const Color sky = Color(0xFF0284C7);
+
+  /// Filled rating star.
+  static const Color star = Color(0xFFFFB020);
+
+  /// Rating scale steps between [red], [yellow] and [green].
+  static const Color ratingOrange = Color(0xFFEA580C);
+  static const Color ratingLime = Color(0xFF65A30D);
+
+  /// Form-status chart series.
+  static const Color statusInProgress = Color(0xFFE85F00);
+
+  /// Pastel tiles behind the decorative project map thumbnail.
+  static const List<List<Color>> mapGradients = [
+    [Color(0xFFD4E3F7), Color(0xFFB8CCEE)],
+    [Color(0xFFD4E8D4), Color(0xFFB8D4B8)],
+    [Color(0xFFF7D4D4), Color(0xFFEEB8B8)],
+    [Color(0xFFFEF3E8), Color(0xFFEED8B8)],
+  ];
+
+  /// Grid lines on the project map thumbnail.
+  static const Color mapArea = Color(0x336482B4);
+
+  // Floating bottom bars: kept as frosted glass, outside the palette.
+  /// Orange count badges on the floating bars.
+  static const Color navBadge = Color(0xFFFF6B00);
+  static const Color navCapsule = Color(0xFF0F172A);
+  static const Color navIcon = Color(0xFF475569);
+  static const Color navIconDark = Color(0xFF94A3B8);
 
   // Gradient icon-chip pairs (category accents for quick-action grids)
-  static const List<Color> gradientOrange = [Color(0xFFFB923C), Color(0xFFF59E0B)];
-  static const List<Color> gradientEmerald = [Color(0xFF34D399), Color(0xFF14B8A6)];
-  static const List<Color> gradientBlue = [Color(0xFF3B82F6), Color(0xFF22D3EE)];
-  static const List<Color> gradientPurple = [Color(0xFF6366F1), Color(0xFF9333EA)];
-  static const List<Color> gradientNavy = [Color(0xFF1A3A5C), Color(0xFF0A192F)];
+  static const List<Color> gradientOrange = [
+    Color(0xFFFB923C),
+    Color(0xFFF59E0B),
+  ];
+  static const List<Color> gradientEmerald = [
+    Color(0xFF34D399),
+    Color(0xFF14B8A6),
+  ];
+  static const List<Color> gradientBlue = [
+    Color(0xFF3B82F6),
+    Color(0xFF22D3EE),
+  ];
+  static const List<Color> gradientPurple = [
+    Color(0xFF6366F1),
+    Color(0xFF9333EA),
+  ];
 
   /// Soft colored glow shadow for elevated cards/buttons on light
   /// backgrounds. Prefer the named tiers below over one-off numbers.
@@ -66,27 +142,4 @@ class AppColors {
 
   static List<BoxShadow> glowStrong(Color color) =>
       glowShadow(color, opacity: 0.34, blur: 32, offsetY: 12);
-
-  /// Neutral soft elevation shadow for light-surface cards (no color tint).
-  static const List<BoxShadow> softShadow = [
-    BoxShadow(
-      color: Color(0x14000000),
-      blurRadius: 18,
-      offset: Offset(0, 6),
-    ),
-  ];
-}
-
-/// Standard spacing scale — use these instead of arbitrary padding/gap
-/// numbers so density stays consistent across screens.
-class AppSpacing {
-  AppSpacing._();
-
-  static const double xs = 4;
-  static const double sm = 8;
-  static const double md = 12;
-  static const double lg = 16;
-  static const double xl = 20;
-  static const double xxl = 24;
-  static const double xxxl = 32;
 }

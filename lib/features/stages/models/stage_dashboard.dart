@@ -20,24 +20,22 @@ class StageDashboard {
 
   Permissions of(String resource) => permissions[resource] ?? Permissions.none;
 
-  factory StageDashboard.fromJson(Map<String, dynamic> json) =>
-      StageDashboard(
-        id: json['id']?.toString() ?? '',
-        name: json['name']?.toString() ?? '',
-        permissions: {
-          for (final e in (json['permissions'] as Map? ?? const {}).entries)
-            e.key.toString(): Permissions.fromJson(
-              Map<String, dynamic>.from(e.value as Map? ?? const {}),
-            ),
-        },
-        forms: [
-          for (final f in (json['forms'] as List? ?? const []))
-            FormSummary.fromJson(Map<String, dynamic>.from(f as Map)),
-        ],
-        submissionCounts: {
-          for (final e
-              in (json['submission_counts'] as Map? ?? const {}).entries)
-            e.key.toString(): (e.value as num?)?.toInt() ?? 0,
-        },
-      );
+  factory StageDashboard.fromJson(Map<String, dynamic> json) => StageDashboard(
+    id: json['id']?.toString() ?? '',
+    name: json['name']?.toString() ?? '',
+    permissions: {
+      for (final e in (json['permissions'] as Map? ?? const {}).entries)
+        e.key.toString(): Permissions.fromJson(
+          Map<String, dynamic>.from(e.value as Map? ?? const {}),
+        ),
+    },
+    forms: [
+      for (final f in (json['forms'] as List? ?? const []))
+        FormSummary.fromJson(Map<String, dynamic>.from(f as Map)),
+    ],
+    submissionCounts: {
+      for (final e in (json['submission_counts'] as Map? ?? const {}).entries)
+        e.key.toString(): (e.value as num?)?.toInt() ?? 0,
+    },
+  );
 }

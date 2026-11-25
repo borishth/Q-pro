@@ -113,6 +113,9 @@ void main() {
 
   tearDown(() async {
     isOnline.value = true;
+    // Any drain still in flight would otherwise keep querying through the
+    // teardown below and fail the *next* test with its error.
+    await OutboxSync.instance.settled;
     OutboxDatabase.instance.setDatabaseForTesting(null);
     await db.close();
   });
@@ -164,6 +167,27 @@ void main() {
       final draft = await OutboxDatabase.instance.getDraft('local-1');
       expect(draft!['server_name'], 'SUB-00001');
       expect(await OutboxDatabase.instance.jobsForDraft('local-1'), isEmpty);
+    });
+
+    test('work queued while offline still reaches the count the banner reads',
+        () async {
+      isOnline.value = false;
+      await OutboxDatabase.instance.insertDraft(
+        localId: 'local-1',
+        form: 'FORM-1',
+        answers: const {'q1': 'written on site'},
+      );
+      await OutboxDatabase.instance.enqueueIfAbsent('save', 'local-1');
+
+      await OutboxSync.instance.drainForTesting();
+
+      expect(
+        OutboxSync.instance.pendingCount.value,
+        1,
+        reason: 'the offline banner and the Drafts badge are the only '
+            'confirmation the user gets that their work was kept — a drain '
+            'that cannot run must still recount, not leave them at zero',
+      );
     });
   });
 
@@ -221,14 +245,74 @@ void main() {
 
       api.queueSave(() => _fakeSubmission('SUB-00001'));
       // `resume()` kicks the queue off without returning a future — callers
-      // are not meant to block on sync — so wait on the event queue rather
-      // than on a drain of our own, which would only race the one it starts.
+      // are not meant to block on sync — so wait on the pass it started
+      // rather than on a drain of our own, which would only race it.
       OutboxSync.instance.resume();
-      await pumpEventQueue();
+      await OutboxSync.instance.settled;
 
       expect(api.saveCallCount, 2);
       final draft = await OutboxDatabase.instance.getDraft('local-1');
       expect(draft!['server_name'], 'SUB-00001');
+    });
+
+    test('the queue reports itself stopped rather than still working',
+        () async {
+      await OutboxDatabase.instance.insertDraft(
+        localId: 'local-1',
+        form: 'FORM-1',
+        answers: const {},
+      );
+      await OutboxDatabase.instance.enqueueIfAbsent('save', 'local-1');
+      api.queueSave(() => throw AuthException('Session expired', 401));
+
+      await OutboxSync.instance.drainForTesting();
+
+      expect(
+        OutboxSync.instance.status.value,
+        SyncStatus.paused,
+        reason: 'a spinner labelled "Syncing" sitting over a queue that has '
+            'given up is exactly how this read as a hang on a real device',
+      );
+
+      api.queueSave(() => _fakeSubmission('SUB-00001'));
+      OutboxSync.instance.resume();
+      await OutboxSync.instance.settled;
+
+      expect(OutboxSync.instance.status.value, SyncStatus.idle,
+          reason: 'signing back in cleared it, and the queue drained');
+    });
+  });
+
+  group('a queue that cannot finish says which kind of stuck it is', () {
+    test('a transient failure leaves it retrying, not idle and not syncing',
+        () async {
+      await OutboxDatabase.instance.insertDraft(
+        localId: 'local-1',
+        form: 'FORM-1',
+        answers: const {},
+      );
+      await OutboxDatabase.instance.enqueueIfAbsent('save', 'local-1');
+      api.queueSave(() => throw NetworkException('offline'));
+
+      await OutboxSync.instance.drainForTesting();
+
+      expect(OutboxSync.instance.status.value, SyncStatus.retrying);
+      expect(OutboxSync.instance.pendingCount.value, 1,
+          reason: 'the job is still there to be retried');
+    });
+
+    test('a drained queue settles back to idle', () async {
+      await OutboxDatabase.instance.insertDraft(
+        localId: 'local-1',
+        form: 'FORM-1',
+        answers: const {},
+      );
+      await OutboxDatabase.instance.enqueueIfAbsent('save', 'local-1');
+      api.queueSave(() => _fakeSubmission('SUB-00001'));
+
+      await OutboxSync.instance.drainForTesting();
+
+      expect(OutboxSync.instance.status.value, SyncStatus.idle);
     });
   });
 

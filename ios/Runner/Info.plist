@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Your location is stamped onto photos you attach, so an approver can see where site work was recorded.</string>
+	<string>Your location is stamped onto photos you attach, so an approver can see where site work was recorded, and shows where you are on the home screen.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Used to dictate text answers into forms.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>

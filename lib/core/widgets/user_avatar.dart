@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../theme/app_colors.dart';
 
@@ -19,15 +19,15 @@ class UserAvatar extends StatelessWidget {
       alignment: Alignment.center,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        gradient: const LinearGradient(colors: AppColors.gradientNavy),
-        boxShadow: AppColors.glowMedium(AppColors.navy),
+        gradient: LinearGradient(colors: context.colors.gradientNavy),
+        boxShadow: AppColors.glowMedium(context.colors.navy),
       ),
       child: Text(
         initials.isEmpty ? '?' : initials,
-        style: GoogleFonts.sora(
+        style: context.text.bodyLarge!.copyWith(
           fontSize: radius * 0.7,
           fontWeight: FontWeight.w800,
-          color: Colors.white,
+          color: AppColors.white,
         ),
       ),
     );

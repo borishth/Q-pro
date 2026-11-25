@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../../../core/network/app_errors.dart';
 import '../../../core/network/file_urls.dart';
 import '../../../core/network/session.dart';
 import '../../../core/services/connectivity_service.dart';
+import '../../../core/theme/app_colors.dart';
 import '../../../core/utils/string_formatter.dart';
 import '../../../core/widgets/attachment_view.dart';
+import '../../../core/widgets/scale_button.dart';
 import '../../../core/widgets/state_views.dart';
 import '../models/field_behaviour.dart';
 import '../models/history_row.dart';
@@ -30,11 +33,10 @@ class TransitionInput {
 Future<TransitionInput?> askTransitionInput(
   BuildContext context,
   Transition action,
-) =>
-    showDialog<TransitionInput>(
-      context: context,
-      builder: (_) => _TransitionPrompt(action: action),
-    );
+) => showDialog<TransitionInput>(
+  context: context,
+  builder: (_) => _TransitionPrompt(action: action),
+);
 
 class _TransitionPrompt extends StatefulWidget {
   const _TransitionPrompt({required this.action});
@@ -44,6 +46,31 @@ class _TransitionPrompt extends StatefulWidget {
   @override
   State<_TransitionPrompt> createState() => _TransitionPromptState();
 }
+
+/// Colour and icon for an action: approve green, reject red, rework /
+/// return orange, anything else navy.
+(Color, IconData) _actionTone(BuildContext context, Transition action) {
+  final name = action.action.toLowerCase();
+  if (action.requiresRating || name.contains('approv')) {
+    return (AppColors.green, Icons.verified_rounded);
+  }
+  if (name.contains('reject')) return (AppColors.red, Icons.block_rounded);
+  if (name.contains('rework') ||
+      name.contains('return') ||
+      name.contains('back')) {
+    return (AppColors.ratingOrange, Icons.replay_rounded);
+  }
+  return (context.colors.navy3, Icons.send_rounded);
+}
+
+/// Each rating level's colour, from red (1) through amber to green (5).
+Color _ratingColor(int rating) => switch (rating) {
+  1 => AppColors.red,
+  2 => AppColors.ratingOrange,
+  3 => AppColors.yellow,
+  4 => AppColors.ratingLime,
+  _ => AppColors.green,
+};
 
 class _TransitionPromptState extends State<_TransitionPrompt> {
   final controller = TextEditingController();
@@ -67,77 +94,366 @@ class _TransitionPromptState extends State<_TransitionPrompt> {
 
   void confirm() {
     final text = controller.text.trim();
-    Navigator.of(context).pop(
-      TransitionInput(
-        comment: text.isEmpty ? null : text,
-        rating: rating,
-      ),
-    );
+    Navigator.of(
+      context,
+    ).pop(TransitionInput(comment: text.isEmpty ? null : text, rating: rating));
   }
 
   @override
   Widget build(BuildContext context) {
     final action = widget.action;
-    final theme = Theme.of(context);
+    final (tone, icon) = _actionTone(context, action);
 
-    return AlertDialog(
-      title: Text(action.action),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (action.requiresRating) ...[
-              Text('Compliance rating', style: theme.textTheme.labelLarge),
-              _RatingPicker(
-                rating: rating,
-                onChanged: (value) => setState(() => rating = value),
-              ),
-              // The hint occupies the same line the label will, so picking
-              // a star doesn't shove the comment field down.
-              Text(
-                ratingLabel(rating) ?? 'Tap a star to rate this submission.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: rating == null
-                      ? theme.colorScheme.onSurfaceVariant
-                      : theme.colorScheme.onSurface,
-                ),
-              ),
-              const SizedBox(height: 16),
-            ],
-            TextField(
-              controller: controller,
-              // Approvals open on the stars, so don't steal focus to the
-              // keyboard and bury them.
-              autofocus: !action.requiresRating,
-              maxLines: 3,
-              // Keeps the confirm button in step with a required comment.
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                labelText: action.requiresComment
-                    ? 'Comment (required)'
-                    : 'Comment (optional)',
-                border: const OutlineInputBorder(),
-              ),
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: AppSpacing.xl,
+      ),
+      child: Container(
+        decoration: BoxDecoration(
+          color: context.colors.card,
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          boxShadow: [
+            BoxShadow(
+              color: context.colors.navy.withValues(alpha: 0.18),
+              blurRadius: 32,
+              offset: const Offset(0, 14),
             ),
           ],
         ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            AppSpacing.lg,
+            AppSpacing.lg,
+            AppSpacing.lg,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Header: action icon, title, close.
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: tone.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                    ),
+                    child: Icon(icon, color: tone, size: 24),
+                  ),
+                  const SizedBox(width: AppSpacing.md),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          action.action,
+                          style: context.text.titleMedium!.copyWith(
+                            fontWeight: FontWeight.w800,
+                            color: context.colors.ink,
+                            letterSpacing: -0.3,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          action.requiresRating
+                              ? 'Rate the work and leave a note for the record.'
+                              : 'Add a note the submitter will see.',
+                          style: context.text.bodySmall!.copyWith(
+                            color: context.colors.muted,
+                            height: 1.4,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Semantics(
+                    button: true,
+                    label: 'Close',
+                    excludeSemantics: true,
+                    child: InkWell(
+                      onTap: () => Navigator.of(context).pop(),
+                      customBorder: const CircleBorder(),
+                      child: Padding(
+                        padding: EdgeInsets.all(AppSpacing.xs),
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 20,
+                          color: context.colors.slate,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              if (action.requiresRating) ...[
+                const _FieldLabel('COMPLIANCE RATING', required: true),
+                const SizedBox(height: AppSpacing.sm),
+                Container(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.sm,
+                    AppSpacing.sm,
+                    AppSpacing.sm,
+                    AppSpacing.md,
+                  ),
+                  decoration: BoxDecoration(
+                    color: context.colors.light,
+                    borderRadius: BorderRadius.circular(AppRadius.lg),
+                    border: Border.all(color: context.colors.border),
+                  ),
+                  child: Column(
+                    children: [
+                      _RatingPicker(
+                        rating: rating,
+                        onChanged: (value) => setState(() => rating = value),
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      _RatingMeaning(rating: rating),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.lg),
+              ],
+              _FieldLabel('COMMENT', required: action.requiresComment),
+              const SizedBox(height: AppSpacing.sm),
+              TextField(
+                controller: controller,
+                // Approvals open on the stars, so don't steal focus to the
+                // keyboard and bury them.
+                autofocus: !action.requiresRating,
+                minLines: 3,
+                maxLines: 5,
+                maxLength: 500,
+                textCapitalization: TextCapitalization.sentences,
+                // Keeps the confirm button in step with a required comment.
+                onChanged: (_) => setState(() {}),
+                style: context.text.bodyLarge!.copyWith(
+                  color: context.colors.text,
+                ),
+                decoration: InputDecoration(
+                  hintText: action.requiresComment
+                      ? 'Explain what needs to change…'
+                      : 'Add a note (optional)…',
+                  hintStyle: context.text.bodyMedium!.copyWith(
+                    color: context.colors.slate,
+                  ),
+                  counterStyle: context.mono.labelMedium!.copyWith(
+                    color: context.colors.slate,
+                    fontWeight: FontWeight.w400,
+                  ),
+                  contentPadding: const EdgeInsets.all(AppSpacing.lg),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              Row(
+                children: [
+                  Expanded(
+                    child: _PromptButton(
+                      label: 'Cancel',
+                      background: context.colors.light,
+                      foreground: context.colors.muted,
+                      onTap: () => Navigator.of(context).pop(),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.md),
+                  Expanded(
+                    flex: 2,
+                    child: _PromptButton(
+                      label: action.action,
+                      icon: icon,
+                      background: tone,
+                      foreground: AppColors.white,
+                      onTap: canConfirm ? confirm : null,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-        FilledButton(
-          onPressed: canConfirm ? confirm : null,
-          child: Text(action.action),
+      ),
+    );
+  }
+}
+
+/// Mono caps field label with a Required / Optional tag.
+class _FieldLabel extends StatelessWidget {
+  const _FieldLabel(this.text, {required this.required});
+
+  final String text;
+  final bool required;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Text(
+          text,
+          style: context.mono.labelLarge!.copyWith(
+            fontWeight: FontWeight.w700,
+            color: context.colors.muted,
+            letterSpacing: 1.3,
+          ),
+        ),
+        const SizedBox(width: AppSpacing.sm),
+        Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.sm,
+            vertical: 2,
+          ),
+          decoration: BoxDecoration(
+            color: required ? context.colors.tagRedBg : context.colors.light,
+            borderRadius: BorderRadius.circular(AppRadius.sm),
+          ),
+          child: Text(
+            required ? 'Required' : 'Optional',
+            style: context.text.labelMedium!.copyWith(
+              fontWeight: FontWeight.w700,
+              color: required ? AppColors.red : context.colors.slate,
+            ),
+          ),
         ),
       ],
     );
   }
 }
 
-/// The 1-5 star picker. Tapping a star selects it; there is no way back to
+/// The chosen level's meaning in a tinted pill, or a hint before any star
+/// is picked. Same height either way, so the layout doesn't jump.
+class _RatingMeaning extends StatelessWidget {
+  const _RatingMeaning({required this.rating});
+
+  final int? rating;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = rating;
+    return AnimatedSwitcher(
+      duration: AppMotion.fast,
+      child: r == null
+          ? SizedBox(
+              key: const ValueKey(0),
+              height: 28,
+              child: Center(
+                child: Text(
+                  'Tap a star to rate this submission.',
+                  style: context.text.bodySmall!.copyWith(
+                    color: context.colors.muted,
+                  ),
+                ),
+              ),
+            )
+          : Container(
+              key: ValueKey(r),
+              height: 28,
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+              decoration: BoxDecoration(
+                color: _ratingColor(r).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(AppRadius.md),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '$r/5',
+                    style: context.mono.labelLarge!.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: _ratingColor(r),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Flexible(
+                    child: Text(
+                      ratingLabel(r) ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.text.bodySmall!.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: context.colors.text,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+/// Rounded dialog button; greyed out and inert while [onTap] is null.
+class _PromptButton extends StatelessWidget {
+  const _PromptButton({
+    required this.label,
+    required this.background,
+    required this.foreground,
+    required this.onTap,
+    this.icon,
+  });
+
+  final String label;
+  final IconData? icon;
+  final Color background;
+  final Color foreground;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: label,
+      excludeSemantics: true,
+      child: ScaleButton(
+        onTap: onTap,
+        child: AnimatedOpacity(
+          duration: AppMotion.fast,
+          opacity: enabled ? 1 : 0.45,
+          child: Container(
+            height: AppSizes.button,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: background,
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              boxShadow: enabled && foreground == AppColors.white
+                  ? AppColors.glowSubtle(background)
+                  : null,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 18, color: foreground),
+                  const SizedBox(width: AppSpacing.sm),
+                ],
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.text.bodyLarge!.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: foreground,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The 1-5 star picker. Tapping a star selects it (it pops a little and
+/// every star up to it takes that level's colour); there is no way back to
 /// "unrated" because an approval cannot be sent without one.
 class _RatingPicker extends StatelessWidget {
   const _RatingPicker({required this.rating, required this.onChanged});
@@ -147,20 +463,47 @@ class _RatingPicker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final selected = rating ?? 0;
+    final color = selected == 0 ? context.colors.slate : _ratingColor(selected);
 
     return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
       children: [
         for (var star = minRating; star <= maxRating; star++)
-          IconButton(
-            onPressed: () => onChanged(star),
-            visualDensity: VisualDensity.compact,
-            tooltip: ratingScale[star],
-            icon: Icon(
-              selected >= star ? Icons.star_rounded : Icons.star_outline_rounded,
-              size: 32,
-              color: selected >= star ? scheme.primary : scheme.outline,
+          Tooltip(
+            message: ratingScale[star] ?? '',
+            child: Semantics(
+              button: true,
+              selected: selected == star,
+              label: '$star star${star == 1 ? '' : 's'}',
+              excludeSemantics: true,
+              child: InkResponse(
+                onTap: () => onChanged(star),
+                radius: 26,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.xs,
+                  ),
+                  child: AnimatedScale(
+                    scale: selected == star ? 1.18 : 1,
+                    duration: AppMotion.medium,
+                    curve: AppMotion.curve,
+                    child: AnimatedSwitcher(
+                      duration: AppMotion.fast,
+                      child: Icon(
+                        selected >= star
+                            ? Icons.star_rounded
+                            : Icons.star_outline_rounded,
+                        key: ValueKey(selected >= star),
+                        size: 38,
+                        color: selected >= star
+                            ? color
+                            : context.colors.slate.withValues(alpha: 0.6),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
       ],
@@ -271,9 +614,8 @@ class _SubmissionDetailPageState extends State<SubmissionDetailPage> {
 
       setState(() => isActing = false);
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(describeError(error))),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(describeError(error))));
     }
   }
 
@@ -313,9 +655,8 @@ class _SubmissionDetailPageState extends State<SubmissionDetailPage> {
         signOutToLogin(context);
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(describeError(error))),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(describeError(error))));
     }
   }
 
@@ -331,20 +672,72 @@ class _SubmissionDetailPageState extends State<SubmissionDetailPage> {
     }
   }
 
+  /// A heading row such as "A. DETAILS OF WORKS": it has no answer, it just
+  /// introduces the answers under it.
+  Widget buildSectionHeading(Question question) {
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.lg, bottom: AppSpacing.sm),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.md,
+          vertical: AppSpacing.sm,
+        ),
+        decoration: BoxDecoration(
+          color: context.colors.navy,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+        ),
+        child: Text(
+          question.label.trim(),
+          style: context.text.titleSmall!.copyWith(
+            fontWeight: FontWeight.w700,
+            color: AppColors.white,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget buildAnswerRow(Question question, dynamic value) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.only(bottom: AppSpacing.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             question.label,
-            style: const TextStyle(fontWeight: FontWeight.w500),
+            style: context.text.bodyLarge!.copyWith(
+              fontWeight: FontWeight.w500,
+            ),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: AppSpacing.xs),
           buildAnswerValue(question, value),
         ],
       ),
+    );
+  }
+
+  /// [child] with the note written against that file under it, if any.
+  Widget _withComment(Widget child, String comment, double maxWidth) {
+    if (comment.isEmpty) return child;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        child,
+        const SizedBox(height: 4),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: Text(
+            comment,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: context.text.bodySmall!.copyWith(
+              color: context.colors.muted,
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -355,20 +748,35 @@ class _SubmissionDetailPageState extends State<SubmissionDetailPage> {
     switch (question.type) {
       case 'image':
       case 'signature':
-        final urls = fileAnswerUrls(value);
-        if (urls.isEmpty) return const Text('—');
+        final items = fileAnswerItems(value);
+        if (items.isEmpty) return const Text('—');
         return Wrap(
           spacing: 8,
           runSpacing: 8,
-          children: [for (final url in urls) AttachmentImage(url: url)],
+          children: [
+            for (final item in items)
+              _withComment(AttachmentImage(url: item.url), item.comment, 110),
+          ],
         );
 
       case 'file':
-        final urls = fileAnswerUrls(value);
-        if (urls.isEmpty) return const Text('—');
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [for (final url in urls) AttachmentFileRow(url: url)],
+        // A File question often holds site photos: show those as pictures
+        // and keep the file row for documents.
+        final items = fileAnswerItems(value);
+        if (items.isEmpty) return const Text('—');
+        return LayoutBuilder(
+          builder: (context, constraints) => Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final item in items)
+                _withComment(
+                  AttachmentTile(url: item.url, rowWidth: constraints.maxWidth),
+                  item.comment,
+                  constraints.maxWidth,
+                ),
+            ],
+          ),
         );
 
       default:
@@ -411,7 +819,9 @@ class _SubmissionDetailPageState extends State<SubmissionDetailPage> {
       appBar: AppBar(
         title: Text(current?.form.title ?? widget.submissionName),
         actions: [
-          if (current != null && current.editable && current.permissions.can('delete'))
+          if (current != null &&
+              current.editable &&
+              current.permissions.can('delete'))
             IconButton(
               tooltip: 'Delete',
               onPressed: deleteSubmission,
@@ -422,63 +832,60 @@ class _SubmissionDetailPageState extends State<SubmissionDetailPage> {
       body: isLoading
           ? const Center(child: CircularProgressIndicator())
           : errorMessage != null
-              ? ErrorStateView(
-                  message: errorMessage!,
-                  onRetry: fetchSubmission,
-                )
-              : current == null
-                  ? const SizedBox.shrink()
-                  : RefreshIndicator(
-                      onRefresh: fetchSubmission,
-                      child: ListView(
-                        padding: const EdgeInsets.all(16),
-                        children: [
-                          Row(
-                            children: [
-                              Chip(label: Text(current.status)),
-                              const SizedBox(width: 8),
-                              if (!current.editable && current.transitions.isEmpty)
-                                Expanded(
-                                  child: Text(
-                                    current.currentRole != null &&
-                                            current.currentRole!.isNotEmpty
-                                        ? 'Waiting on ${current.currentRole}'
-                                        : 'Waiting for action',
-                                    style: TextStyle(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurfaceVariant,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const Divider(height: 28),
-                          for (final question in current.form.questions)
-                            if (() {
-                              final behaviour = FieldBehaviour.parse(question.rule);
-                              return !behaviour.hidden &&
-                                  (behaviour.dependsOn.isEmpty ||
-                                      dependsMet(behaviour.dependsOn, current.answers));
-                            }())
-                              buildAnswerRow(question, current.answers[question.id]),
-                          if (current.history.isNotEmpty) ...[
-                            const Divider(height: 28),
-                            const Text(
-                              'History',
-                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ? ErrorStateView(message: errorMessage!, onRetry: fetchSubmission)
+          : current == null
+          ? const SizedBox.shrink()
+          : RefreshIndicator(
+              onRefresh: fetchSubmission,
+              child: ListView(
+                padding: const EdgeInsets.all(AppSpacing.lg),
+                children: [
+                  Row(
+                    children: [
+                      Chip(label: Text(current.status)),
+                      const SizedBox(width: AppSpacing.sm),
+                      if (!current.editable && current.transitions.isEmpty)
+                        Expanded(
+                          child: Text(
+                            current.currentRole != null &&
+                                    current.currentRole!.isNotEmpty
+                                ? 'Waiting on ${current.currentRole}'
+                                : 'Waiting for action',
+                            style: context.text.bodyLarge!.copyWith(
+                              color: context.colors.muted,
                             ),
-                            const SizedBox(height: 8),
-                            for (final row in current.history) buildHistoryRow(row),
-                          ],
-                        ],
-                      ),
-                    ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const Divider(height: 28),
+                  for (final question in current.form.questions)
+                    if (() {
+                      final behaviour = FieldBehaviour.parse(question.rule);
+                      return !behaviour.hidden &&
+                          (behaviour.dependsOn.isEmpty ||
+                              dependsMet(behaviour.dependsOn, current.answers));
+                    }())
+                      question.isSection
+                          ? buildSectionHeading(question)
+                          : buildAnswerRow(
+                              question,
+                              current.answers[question.id],
+                            ),
+                  if (current.history.isNotEmpty) ...[
+                    const Divider(height: 28),
+                    Text('History', style: context.text.titleMedium),
+                    const SizedBox(height: AppSpacing.sm),
+                    for (final row in current.history) buildHistoryRow(row),
+                  ],
+                ],
+              ),
+            ),
       bottomNavigationBar: current == null || current.transitions.isEmpty
           ? null
           : SafeArea(
               child: Padding(
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(AppSpacing.lg),
                 child: !isOnline.value
                     ? const Text(
                         'Approvals need an internet connection.',
@@ -500,7 +907,9 @@ class _SubmissionDetailPageState extends State<SubmissionDetailPage> {
                             FilledButton(
                               style: _toneColor(t.permissionAction) != null
                                   ? FilledButton.styleFrom(
-                                      backgroundColor: _toneColor(t.permissionAction),
+                                      backgroundColor: _toneColor(
+                                        t.permissionAction,
+                                      ),
                                     )
                                   : null,
                               onPressed: () => runTransition(t),
@@ -543,10 +952,8 @@ class _HistoryRating extends StatelessWidget {
                   : theme.colorScheme.outlineVariant,
             ),
           if (label != null) ...[
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(label, style: theme.textTheme.bodySmall),
-            ),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(child: Text(label, style: theme.textTheme.bodySmall)),
           ],
         ],
       ),

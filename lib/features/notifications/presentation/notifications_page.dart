@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
+import 'package:q_pro/core/widgets/skeleton.dart';
 
 import '../../../core/network/app_errors.dart';
 import '../../../core/network/session.dart';
@@ -63,8 +64,9 @@ class _NotificationsPageState extends State<NotificationsPage> {
         return;
       }
 
-      final cached =
-          error is NetworkException ? await infrive.cachedNotifications() : null;
+      final cached = error is NetworkException
+          ? await infrive.cachedNotifications()
+          : null;
       if (!mounted) return;
       if (cached != null) {
         setState(() {
@@ -110,9 +112,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
       await infrive.markAllNotificationsRead();
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(describeError(error))),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(describeError(error))));
       fetchNotifications();
     }
   }
@@ -138,9 +139,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
       if (!item.isRead) {
         NotificationCenter.instance.unreadCount.value += 1;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(describeError(error))),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(describeError(error))));
     }
   }
 
@@ -159,13 +159,13 @@ class _NotificationsPageState extends State<NotificationsPage> {
   /// Icon and accent per event, with a neutral fallback so a `kind` this
   /// build doesn't know about still renders sensibly.
   (IconData, Color) _appearance(String kind) => switch (kind) {
-        'sent_for_approval' => (Icons.send_rounded, AppColors.navy3),
-        'awaiting_action' => (Icons.assignment_late_outlined, AppColors.orange),
-        'approved' => (Icons.check_circle_outline_rounded, AppColors.green),
-        'rework' => (Icons.history_rounded, AppColors.yellow),
-        'rejected' => (Icons.cancel_outlined, AppColors.red),
-        _ => (Icons.notifications_none_rounded, AppColors.muted),
-      };
+    'sent_for_approval' => (Icons.send_rounded, AppColors.navy3),
+    'awaiting_action' => (Icons.assignment_late_outlined, AppColors.orange),
+    'approved' => (Icons.check_circle_outline_rounded, AppColors.green),
+    'rework' => (Icons.history_rounded, AppColors.yellow),
+    'rejected' => (Icons.cancel_outlined, AppColors.red),
+    _ => (Icons.notifications_none_rounded, AppColors.muted),
+  };
 
   Widget buildRow(AppNotification item, int index) {
     return Dismissible(
@@ -183,15 +183,18 @@ class _NotificationsPageState extends State<NotificationsPage> {
   Widget _buildSwipeBackground(Alignment alignment) {
     return Container(
       margin: const EdgeInsets.only(bottom: AppSpacing.md),
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
       alignment: alignment,
       decoration: BoxDecoration(
-        color: AppColors.tagRedBg,
-        borderRadius: BorderRadius.circular(16),
+        color: context.colors.tagRedBg,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
         border: Border.all(color: AppColors.red.withValues(alpha: 0.3)),
       ),
-      child: const Icon(Icons.delete_outline_rounded,
-          color: AppColors.red, size: 22),
+      child: const Icon(
+        Icons.delete_outline_rounded,
+        color: AppColors.red,
+        size: 22,
+      ),
     );
   }
 
@@ -202,18 +205,20 @@ class _NotificationsPageState extends State<NotificationsPage> {
     return Container(
       margin: const EdgeInsets.only(bottom: AppSpacing.md),
       decoration: BoxDecoration(
-        color: unread ? AppColors.white : AppColors.white.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(16),
+        color: unread
+            ? context.colors.card
+            : context.colors.card.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(AppRadius.lg),
         border: Border.all(
-          color: unread ? color.withValues(alpha: 0.35) : AppColors.border,
+          color: unread ? color.withValues(alpha: 0.35) : context.colors.border,
         ),
-        boxShadow: unread ? AppColors.softShadow : null,
+        boxShadow: unread ? context.colors.softShadow : null,
       ),
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(AppRadius.lg),
         child: InkWell(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(AppRadius.lg),
           onTap: () => open(item),
           child: Padding(
             padding: const EdgeInsets.all(AppSpacing.lg),
@@ -226,7 +231,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: color.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(AppRadius.md),
                   ),
                   child: Icon(icon, size: 20, color: color),
                 ),
@@ -240,11 +245,11 @@ class _NotificationsPageState extends State<NotificationsPage> {
                           Expanded(
                             child: Text(
                               item.title,
-                              style: GoogleFonts.sora(
-                                fontSize: 14,
-                                fontWeight:
-                                    unread ? FontWeight.w800 : FontWeight.w600,
-                                color: AppColors.text,
+                              style: context.text.bodyLarge!.copyWith(
+                                fontWeight: unread
+                                    ? FontWeight.w800
+                                    : FontWeight.w600,
+                                color: context.colors.text,
                               ),
                             ),
                           ),
@@ -252,7 +257,9 @@ class _NotificationsPageState extends State<NotificationsPage> {
                             Container(
                               width: 8,
                               height: 8,
-                              margin: const EdgeInsets.only(left: AppSpacing.sm),
+                              margin: const EdgeInsets.only(
+                                left: AppSpacing.sm,
+                              ),
                               decoration: BoxDecoration(
                                 color: color,
                                 shape: BoxShape.circle,
@@ -260,23 +267,21 @@ class _NotificationsPageState extends State<NotificationsPage> {
                             ),
                         ],
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: AppSpacing.xs),
                       Text(
                         item.body,
-                        style: GoogleFonts.sora(
-                          fontSize: 12.5,
+                        style: context.text.bodyMedium!.copyWith(
                           height: 1.4,
-                          color: AppColors.muted,
+                          color: context.colors.muted,
                         ),
                       ),
                       if (item.createdAt != null) ...[
                         const SizedBox(height: AppSpacing.sm),
                         Text(
                           _timeLabel(item.createdAt!),
-                          style: GoogleFonts.ibmPlexMono(
-                            fontSize: 10,
+                          style: context.mono.labelMedium!.copyWith(
                             fontWeight: FontWeight.w600,
-                            color: AppColors.muted.withValues(alpha: 0.8),
+                            color: context.colors.muted.withValues(alpha: 0.8),
                           ),
                         ),
                       ],
@@ -320,23 +325,28 @@ class _NotificationsPageState extends State<NotificationsPage> {
       ),
       body: Column(
         children: [
-          if (isShowingCachedData) cachedDataBanner(),
+          if (isShowingCachedData) cachedDataBanner(context),
           Expanded(
-            child: isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : errorMessage != null
-                    ? _buildError()
-                    : items.isEmpty
-                        ? _buildEmpty()
-                        : RefreshIndicator(
-                            onRefresh: fetchNotifications,
-                            child: ListView.builder(
-                              padding: const EdgeInsets.all(AppSpacing.lg),
-                              itemCount: items.length,
-                              itemBuilder: (context, index) =>
-                                  buildRow(items[index], index),
-                            ),
-                          ),
+            child: AnimatedSwitcher(
+              duration: AppMotion.medium,
+              switchInCurve: AppMotion.curve,
+              switchOutCurve: AppMotion.curve,
+              child: isLoading
+                  ? const SkeletonList(semanticLabel: 'Loading notifications')
+                  : errorMessage != null
+                  ? _buildError()
+                  : items.isEmpty
+                  ? _buildEmpty()
+                  : RefreshIndicator(
+                      onRefresh: fetchNotifications,
+                      child: ListView.builder(
+                        padding: const EdgeInsets.all(AppSpacing.lg),
+                        itemCount: items.length,
+                        itemBuilder: (context, index) =>
+                            buildRow(items[index], index),
+                      ),
+                    ),
+            ),
           ),
         ],
       ),
@@ -344,14 +354,13 @@ class _NotificationsPageState extends State<NotificationsPage> {
   }
 
   Widget _buildEmpty() => const EmptyStateView(
-        icon: Icons.notifications_none_rounded,
-        title: 'No notifications yet',
-        body: "You'll see updates here when a form you sent is approved "
-            'or sent back for rework.',
-      );
+    icon: Icons.notifications_none_rounded,
+    title: 'No notifications yet',
+    body:
+        "You'll see updates here when a form you sent is approved "
+        'or sent back for rework.',
+  );
 
-  Widget _buildError() => ErrorStateView(
-        message: errorMessage!,
-        onRetry: fetchNotifications,
-      );
+  Widget _buildError() =>
+      ErrorStateView(message: errorMessage!, onRetry: fetchNotifications);
 }

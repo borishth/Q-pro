@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:q_pro/core/widgets/skeleton.dart';
+import 'package:q_pro/core/widgets/app_card.dart';
+import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../../../core/network/app_errors.dart';
 import '../../../core/network/session.dart';
@@ -10,8 +12,9 @@ import '../../../core/widgets/cached_data_banner.dart';
 import '../../../core/widgets/scale_button.dart';
 import '../../../core/widgets/state_views.dart';
 import '../../../core/widgets/status_tag.dart';
-import '../../stages/presentation/hierarchy_page.dart';
 import '../models/project.dart';
+import 'project_map_thumbnail.dart';
+import 'project_overview_page.dart';
 
 // ---------------- PROJECTS SCREEN ----------------
 
@@ -41,12 +44,10 @@ class _ProjectsPageState extends State<ProjectsPage> {
     });
 
     try {
-      final loadedProjects = await infrive.listProjects();
-
+      final loaded = await infrive.listProjects();
       if (!mounted) return;
-
       setState(() {
-        projects = loadedProjects;
+        projects = loaded;
         isShowingCachedData = false;
         isLoading = false;
       });
@@ -57,6 +58,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
         return;
       }
 
+      // Offline: show the last list we got rather than an error.
       final cached = error is NetworkException
           ? await infrive.cachedProjects()
           : null;
@@ -79,18 +81,23 @@ class _ProjectsPageState extends State<ProjectsPage> {
 
   void openProject(Project project) {
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => HierarchyPage(project: project)),
+      MaterialPageRoute(
+        builder: (_) => ProjectOverviewPage(
+          project: project,
+          index: projects.indexOf(project),
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.light,
+      backgroundColor: context.colors.light,
       body: Column(
         children: [
           Container(
-            color: AppColors.navy,
+            color: context.colors.navy,
             child: Column(
               children: [
                 SizedBox(height: MediaQuery.of(context).padding.top + 8),
@@ -103,7 +110,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                       width: 36,
                       height: 36,
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.12),
+                        color: AppColors.white.withValues(alpha: 0.12),
                         shape: BoxShape.circle,
                       ),
                       child: const Icon(
@@ -117,8 +124,18 @@ class _ProjectsPageState extends State<ProjectsPage> {
               ],
             ),
           ),
-          if (isShowingCachedData) cachedDataBanner(),
-          Expanded(child: _buildProjectsBody()),
+          if (isShowingCachedData) cachedDataBanner(context),
+          Expanded(
+            child: AnimatedSwitcher(
+              duration: AppMotion.medium,
+              switchInCurve: AppMotion.curve,
+              switchOutCurve: AppMotion.curve,
+              child: KeyedSubtree(
+                key: ValueKey(isLoading),
+                child: _buildProjectsBody(),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -126,26 +143,11 @@ class _ProjectsPageState extends State<ProjectsPage> {
 
   Widget _buildProjectsBody() {
     if (isLoading) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const CircularProgressIndicator(color: AppColors.navy),
-            const SizedBox(height: 16),
-            Text(
-              'Loading projects from Frappe...',
-              style: GoogleFonts.sora(fontSize: 13, color: AppColors.muted),
-            ),
-          ],
-        ),
-      );
+      return const SkeletonList(semanticLabel: 'Loading projects');
     }
 
     if (errorMessage != null) {
-      return ErrorStateView(
-        message: errorMessage!,
-        onRetry: fetchProjects,
-      );
+      return ErrorStateView(message: errorMessage!, onRetry: fetchProjects);
     }
 
     if (projects.isEmpty) {
@@ -158,14 +160,14 @@ class _ProjectsPageState extends State<ProjectsPage> {
     }
 
     return RefreshIndicator(
-      color: AppColors.navy,
-      backgroundColor: AppColors.white,
+      color: context.colors.ink,
+      backgroundColor: context.colors.card,
       onRefresh: fetchProjects,
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(AppSpacing.lg),
         itemCount: projects.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 14),
+        separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.lg),
         itemBuilder: (context, index) => _ProjectCard(
           project: projects[index],
           index: index,
@@ -189,177 +191,107 @@ class _ProjectCard extends StatelessWidget {
   final int index;
   final VoidCallback onTap;
 
-  // Cycled by card index so adjacent cards read as visually distinct,
-  // purely decorative — there's no real geo data behind this thumbnail.
-  static const _gradients = [
-    (0xFFD4E3F7, 0xFFB8CCEE),
-    (0xFFD4E8D4, 0xFFB8D4B8),
-    (0xFFF7D4D4, 0xFFEEB8B8),
-    (0xFFFEF3E8, 0xFFEED8B8),
-  ];
-
   @override
   Widget build(BuildContext context) {
-    final gradient = _gradients[index % _gradients.length];
-    final pathLine =
-        project.projectCode.isNotEmpty ? project.projectCode : project.name;
+    final pathLine = project.projectCode.isNotEmpty
+        ? project.projectCode
+        : project.name;
 
     final footerParts = [
       if (project.projectManager.isNotEmpty) project.projectManager,
       if (project.startDate.isNotEmpty) project.startDate,
       if (project.endDate.isNotEmpty) '→ ${project.endDate}',
     ];
-    final footerText = footerParts.isEmpty ? project.status : footerParts.join(' · ');
+    final footerText = footerParts.isEmpty
+        ? project.status
+        : footerParts.join(' · ');
 
-    return ScaleButton(
+    return AppCard(
       onTap: onTap,
-      scaleBound: 0.98,
-      child: Container(
-        decoration: BoxDecoration(
-          color: AppColors.white,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: AppColors.border),
-        ),
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Text(
-                    project.projectName,
-                    style: GoogleFonts.sora(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.text,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                StatusTag(
-                  label: project.status.toUpperCase(),
-                  type: project.isActive ? TagType.green : TagType.red,
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                const Icon(Icons.location_on_outlined, color: AppColors.slate, size: 13),
-                const SizedBox(width: 5),
-                Expanded(
-                  child: Text(
-                    pathLine,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.sora(fontSize: 12, color: AppColors.muted),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            _ProjectMapThumbnail(startColor: gradient.$1, endColor: gradient.$2),
-            const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    footerText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.ibmPlexMono(fontSize: 11, color: AppColors.muted),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  width: 28,
-                  height: 28,
-                  decoration: const BoxDecoration(
-                    color: AppColors.light,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.chevron_right, size: 14, color: AppColors.navy),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ProjectMapThumbnail extends StatelessWidget {
-  const _ProjectMapThumbnail({required this.startColor, required this.endColor});
-
-  final int startColor;
-  final int endColor;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 80,
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(startColor), Color(endColor)],
-        ),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Stack(
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: CustomPaint(
-              painter: _GridPainter(),
-              size: Size.infinite,
-            ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  project.projectName,
+                  style: context.text.titleSmall!.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: context.colors.text,
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              StatusTag(
+                label: project.status.toUpperCase(),
+                type: project.isActive ? TagType.green : TagType.red,
+              ),
+            ],
           ),
-          const Center(
-            child: _MapPin(),
+          const SizedBox(height: AppSpacing.sm),
+          Row(
+            children: [
+              Icon(
+                Icons.location_on_outlined,
+                color: context.colors.slate,
+                size: 13,
+              ),
+              const SizedBox(width: AppSpacing.xs),
+              Expanded(
+                child: Text(
+                  pathLine,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.text.bodySmall!.copyWith(
+                    color: context.colors.muted,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.md),
+          ProjectMapThumbnail(
+            index: index,
+            heroTag: project.projectCode.isEmpty
+                ? null
+                : 'project-map-${project.projectCode}',
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  footerText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.mono.labelLarge!.copyWith(
+                    color: context.colors.muted,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: context.colors.light,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.chevron_right,
+                  size: 14,
+                  color: context.colors.ink,
+                ),
+              ),
+            ],
           ),
         ],
       ),
     );
   }
-}
-
-class _MapPin extends StatelessWidget {
-  const _MapPin();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 20,
-      height: 20,
-      decoration: const BoxDecoration(
-        color: AppColors.orange,
-        shape: BoxShape.circle,
-      ),
-      child: const Icon(Icons.location_on, color: Colors.white, size: 12),
-    );
-  }
-}
-
-class _GridPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = const Color(0x336482B4)
-      ..strokeWidth = 1;
-    const step = 20.0;
-    for (double x = 0; x < size.width; x += step) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
-    }
-    for (double y = 0; y < size.height; y += step) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_GridPainter old) => false;
 }
