@@ -35,10 +35,12 @@ import 'package:flutter/services.dart' show rootBundle;
 typedef _CactusLoadNative = Int32 Function(Pointer<Uint8>, Uint64);
 typedef _CactusLoad = int Function(Pointer<Uint8>, int);
 
-typedef _CactusInitNative = Int32 Function(
-    Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
-typedef _CactusInit = int Function(
-    Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
+typedef _CactusModelsNative = Int32 Function();
+typedef _CactusModels = int Function();
+
+/// `cactus_models()` bit for a loaded speech (Whistle) model — `CACTUS_SPEECH`
+/// in cactus.h.
+const int _kCactusSpeech = 2;
 
 typedef _CactusTranscribeNative = Int32 Function(Pointer<Float>, Int32,
     Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Uint8>, Int32);
@@ -101,8 +103,8 @@ class CactusEngine {
   late final DynamicLibrary _lib = _openCactusLibrary();
   late final _CactusLoad _load =
       _lib.lookupFunction<_CactusLoadNative, _CactusLoad>('cactus_load');
-  late final _CactusInit _init =
-      _lib.lookupFunction<_CactusInitNative, _CactusInit>('cactus_init');
+  late final _CactusModels _models =
+      _lib.lookupFunction<_CactusModelsNative, _CactusModels>('cactus_models');
   late final _CactusLastError _lastError =
       _lib.lookupFunction<_CactusLastErrorNative, _CactusLastError>(
           'cactus_last_error');
@@ -143,10 +145,14 @@ class CactusEngine {
       }
       _modelBuffer = buffer;
 
-      // The speech path still goes through the engine's shared init.
-      if (_init(nullptr, nullptr, nullptr) != 0) {
+      // No `cactus_init` here. That call sets up the engine's *text*
+      // (chat) path — system prompt, tools — and needs a text model; with
+      // only Whistle loaded it fails with "no model loaded", which used to
+      // stop dictation before it started. `cactus_transcribe` needs only
+      // the speech model loaded above, so check that instead.
+      if (_models() & _kCactusSpeech == 0) {
         throw CactusException(
-          'Could not start the speech engine${_errorSuffix()}',
+          'The speech model did not load${_errorSuffix()}',
         );
       }
     } catch (e) {
@@ -237,7 +243,12 @@ class CactusEngine {
             outCapacity,
           ]));
 
-      if (rc != 0) {
+      // The engine's convention: a negative return is a failure (with the
+      // reason in `cactus_last_error`); zero or more is success. The value
+      // on success is a count, not 0 — so checking `!= 0`, as this used
+      // to, turned every successful transcription into "Transcription
+      // failed" with no reason given.
+      if (rc < 0) {
         throw CactusException('Transcription failed${_errorSuffix()}');
       }
 
