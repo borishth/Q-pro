@@ -121,7 +121,41 @@ class FormFillPage extends StatefulWidget {
   State<FormFillPage> createState() => _FormFillPageState();
 }
 
-class _FormFillPageState extends State<FormFillPage> {
+class _FormFillPageState extends State<FormFillPage>
+    with WidgetsBindingObserver {
+  /// Every write of this draft's answers and skip marks, chained so each
+  /// lands after the one before it. Save Draft, Submit and Back wait for
+  /// it, so the last thing typed is on the phone before anything else
+  /// happens to the draft.
+  Future<void> _writes = Future<void>.value();
+
+  void _queueWrite(Future<void> Function() write) {
+    _writes = _writes.then((_) => write()).catchError((Object e) {
+      debugPrint('Draft write failed: $e');
+    });
+  }
+
+  /// Writes the current answers now (in the chain).
+  void _writeAnswersNow() {
+    final current = submission;
+    if (current == null || isViewOnly) return;
+    final snapshot = Map<String, dynamic>.from(answers);
+    _queueWrite(
+      () => OutboxDatabase.instance.updateDraftAnswers(current.name, snapshot),
+    );
+  }
+
+  /// Going to the background is where Android may end the app without
+  /// warning: make sure what's on screen is on the phone.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _writeAnswersNow();
+    }
+  }
+
   bool isLoading = true;
   bool isSubmitting = false;
   bool isSavingDraft = false;
@@ -211,6 +245,7 @@ class _FormFillPageState extends State<FormFillPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     isOnline.addListener(_handleConnectivityChange);
     OutboxSync.instance.pendingCount.addListener(_handleQueueChange);
     // A cold GPS fix and NTP sync take seconds; start them now so a photo
@@ -313,6 +348,7 @@ class _FormFillPageState extends State<FormFillPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _listController.dispose();
     isOnline.removeListener(_handleConnectivityChange);
     OutboxSync.instance.pendingCount.removeListener(_handleQueueChange);
@@ -633,11 +669,15 @@ class _FormFillPageState extends State<FormFillPage> {
   void _persistSkips() {
     final draft = submission?.name;
     if (draft == null || !isLocalDraft) return;
-    unawaited(
-      OutboxDatabase.instance.updateDraftSkips(
+    final questions = Set<String>.of(skippedQuestionIds);
+    final sections = {
+      for (final e in sectionSkipBatches.entries) e.key: List.of(e.value),
+    };
+    _queueWrite(
+      () => OutboxDatabase.instance.updateDraftSkips(
         draft,
-        questionIds: skippedQuestionIds,
-        sectionBatches: sectionSkipBatches,
+        questionIds: questions,
+        sectionBatches: sections,
       ),
     );
   }
@@ -698,7 +738,7 @@ class _FormFillPageState extends State<FormFillPage> {
 
     // Edits only ever land in this device's draft row; the server hears
     // about them when the user taps Save Draft or Submit.
-    OutboxDatabase.instance.updateDraftAnswers(current.name, answers);
+    _writeAnswersNow();
   }
 
   /// Links of the photos already uploaded for [question].
@@ -1112,6 +1152,7 @@ class _FormFillPageState extends State<FormFillPage> {
     if (current == null) return;
 
     setState(() => isSubmitting = true);
+    await _writes;
     await OutboxDatabase.instance.updateDraftAnswers(current.name, answers);
     // Submitting again is trying again: out of attention, failed jobs
     // back in line.
@@ -1164,15 +1205,16 @@ class _FormFillPageState extends State<FormFillPage> {
       }
     }
 
-    await OutboxDatabase.instance.enqueueSaveAheadOfUploads(current.name);
-    // The note goes into the job now: by the time the queue drains, this
-    // screen is long gone and the skip marks with it.
-    await OutboxDatabase.instance.enqueueIfAbsent(
-      'submit',
+    // In one go: answers, the save with its photos behind it, the submit
+    // last. The note goes into the job now: by the time the queue drains,
+    // this screen is long gone and the skip marks with it.
+    await OutboxDatabase.instance.queueDraft(
       current.name,
-      payload: {'comment': ?_skipNote()},
+      answers: answers,
+      submit: true,
+      submitPayload: {'comment': ?_skipNote()},
     );
-    await _leaveScratch(current.name);
+    if (mounted) setState(() => isScratch = false);
     OutboxSync.instance.wake();
 
     if (!mounted) return;
@@ -1243,6 +1285,7 @@ class _FormFillPageState extends State<FormFillPage> {
     if (current == null) return;
 
     setState(() => isSavingDraft = true);
+    await _writes;
     await OutboxDatabase.instance.updateDraftAnswers(current.name, answers);
     await OutboxDatabase.instance.reviveDraft(current.name);
 
@@ -1279,8 +1322,8 @@ class _FormFillPageState extends State<FormFillPage> {
       }
     }
 
-    await OutboxDatabase.instance.enqueueSaveAheadOfUploads(current.name);
-    await _leaveScratch(current.name);
+    await OutboxDatabase.instance.queueDraft(current.name, answers: answers);
+    if (mounted) setState(() => isScratch = false);
     OutboxSync.instance.wake();
 
     if (!mounted) return;
@@ -1349,6 +1392,7 @@ class _FormFillPageState extends State<FormFillPage> {
       return;
     }
 
+    await _writes;
     await OutboxDatabase.instance.updateDraftAnswers(current.name, answers);
     // Photos and files still waiting to upload are work too, even with
     // every written answer blank — dropping the row would bin their

@@ -114,6 +114,7 @@ class ProjectFormEntry {
     required this.canFill,
     required this.canViewHistory,
     this.localDraftId,
+    this.submittingDraftId,
   });
 
   final String projectId;
@@ -138,15 +139,26 @@ class ProjectFormEntry {
   /// continues it.
   final String? localDraftId;
 
+  /// A draft of this form on this phase whose submit is queued on this
+  /// device and still to reach the server. Shown as "Submitting" — never
+  /// as available to fill, which would invite a second copy.
+  final String? submittingDraftId;
+
+  /// Waiting on this phone to be submitted.
+  bool get isSubmitting => localDraftId == null && submittingDraftId != null;
+
   String get key => '$stageId::${form.id}';
 
   /// "PRJ-0001 / Structural Frame / Beams & Slabs / Level 1 Slab"
   String get path => [projectCode, ...folders].join(' / ');
 
   /// Work started on this device counts as In Progress even before the
-  /// server has heard of it; otherwise the latest submission decides.
+  /// server has heard of it; a submit queued here counts as on its way to
+  /// approval; otherwise the latest submission decides.
   FormListStatus get listStatus => localDraftId != null
       ? FormListStatus.inProgress
+      : submittingDraftId != null
+      ? FormListStatus.approval
       : listStatusFor(latest?.status);
 
   /// Who the form is currently with: the pending assignee, otherwise whoever
@@ -172,6 +184,7 @@ class ProjectFormEntry {
 /// A stage's forms and permissions; null when it can't be had (offline
 /// and never saved), which leaves its forms out.
 typedef StageLoader = Future<StageDashboard?> Function(StageNode node);
+
 /// Every node of [nodes] at any depth, in tree order, whose own forms the
 /// user may open — the same rule [collectProjectForms] walks by.
 List<StageNode> reachableNodes(List<StageNode> nodes) => [
@@ -181,7 +194,7 @@ List<StageNode> reachableNodes(List<StageNode> nodes) => [
   ],
 ];
 
-typedef LatestSubmissionLoader =Future<SubmissionRow?> Function(
+typedef LatestSubmissionLoader = Future<SubmissionRow?> Function(
   String stageId,
   String formId,
 );
@@ -198,6 +211,7 @@ Future<List<ProjectFormEntry>> collectProjectForms({
   required StageLoader loadStage,
   required LatestSubmissionLoader loadLatest,
   Map<String, String> localDrafts = const {},
+  Map<String, String> submittingDrafts = const {},
 }) async {
   final code = project.projectCode.isNotEmpty
       ? project.projectCode
@@ -220,6 +234,7 @@ Future<List<ProjectFormEntry>> collectProjectForms({
             loadStage,
             loadLatest,
             localDrafts,
+            submittingDrafts,
           ),
         );
       }
@@ -240,6 +255,7 @@ Future<List<ProjectFormEntry>> _formsOf(
   StageLoader loadStage,
   LatestSubmissionLoader loadLatest,
   Map<String, String> localDrafts,
+  Map<String, String> submittingDrafts,
 ) async {
   final stage = await loadStage(node);
   if (stage == null || !stage.of('Form').can('view')) return const [];
@@ -265,6 +281,7 @@ Future<List<ProjectFormEntry>> _formsOf(
         canFill: submissionPerm.can('create'),
         canViewHistory: canViewHistory,
         localDraftId: localDrafts['${node.id}::${forms[i].id}'],
+        submittingDraftId: submittingDrafts['${node.id}::${forms[i].id}'],
       ),
   ];
 }

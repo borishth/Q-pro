@@ -663,6 +663,17 @@ class OutboxDatabase {
     Map<String, dynamic>? payload,
   }) async {
     final db = await _database;
+    await db.transaction(
+      (txn) => _enqueueIfAbsentIn(txn, kind, draftLocalId, payload),
+    );
+  }
+
+  Future<void> _enqueueIfAbsentIn(
+    DatabaseExecutor db,
+    String kind,
+    String draftLocalId,
+    Map<String, dynamic>? payload,
+  ) async {
     final existing = await db.query(
       'outbox',
       where: 'kind = ? AND draft_local_id = ?',
@@ -707,41 +718,85 @@ class OutboxDatabase {
   /// of the `save` it depends on, and a later `submit` could overtake it.
   Future<void> enqueueSaveAheadOfUploads(String draftLocalId) async {
     final db = await _database;
+    await db.transaction((txn) => _saveAheadOfUploadsIn(txn, draftLocalId));
+  }
+
+  Future<void> _saveAheadOfUploadsIn(
+    DatabaseExecutor txn,
+    String draftLocalId,
+  ) async {
+    // Saving again is the user trying again: anything that failed for
+    // this draft goes back in line with it.
+    await _reviveIn(txn, draftLocalId);
+    final hasSave = (await txn.query(
+      'outbox',
+      where: "kind = 'save' AND draft_local_id = ?",
+      whereArgs: [draftLocalId],
+    )).isNotEmpty;
+    if (!hasSave) {
+      await txn.insert('outbox', {
+        'kind': 'save',
+        'draft_local_id': draftLocalId,
+        'created_at': DateTime.now().millisecondsSinceEpoch,
+        'attempts': 0,
+        'last_error': null,
+      });
+    }
+
+    final uploads = await txn.query(
+      'outbox',
+      where: "kind = 'upload' AND draft_local_id = ?",
+      whereArgs: [draftLocalId],
+      orderBy: 'id ASC',
+    );
+    for (final upload in uploads) {
+      await txn.delete('outbox', where: 'id = ?', whereArgs: [upload['id']]);
+      await txn.insert('outbox', {
+        for (final e in upload.entries)
+          if (e.key != 'id') e.key: e.value,
+      });
+    }
+
+    await _clearSyncedMark(txn, draftLocalId);
+  }
+
+  /// Everything Save Draft or Submit leaves for the queue, in one
+  /// transaction, so a crash part-way can't leave the answers saved with
+  /// the save queued but not the submit, or jobs queued under a fill the
+  /// Drafts screen never lists:
+  /// - [answers] written to the draft;
+  /// - the draft taken out of attention and its failed jobs back in line;
+  /// - a `save` queued, with its photos moved behind it;
+  /// - with [submit], a `submit` queued (or a failed one revived) carrying
+  ///   [submitPayload];
+  /// - a never-saved `scratch` fill made a real local draft.
+  Future<void> queueDraft(
+    String localId, {
+    required Map<String, dynamic> answers,
+    bool submit = false,
+    Map<String, dynamic>? submitPayload,
+  }) async {
+    final db = await _database;
     await db.transaction((txn) async {
-      // Saving again is the user trying again: anything that failed for
-      // this draft goes back in line with it.
-      await _reviveIn(txn, draftLocalId);
-      final hasSave = (await txn.query(
-        'outbox',
-        where: "kind = 'save' AND draft_local_id = ?",
-        whereArgs: [draftLocalId],
-      ))
-          .isNotEmpty;
-      if (!hasSave) {
-        await txn.insert('outbox', {
-          'kind': 'save',
-          'draft_local_id': draftLocalId,
-          'created_at': DateTime.now().millisecondsSinceEpoch,
-          'attempts': 0,
-          'last_error': null,
-        });
-      }
-
-      final uploads = await txn.query(
-        'outbox',
-        where: "kind = 'upload' AND draft_local_id = ?",
-        whereArgs: [draftLocalId],
-        orderBy: 'id ASC',
+      await txn.update(
+        'drafts',
+        {
+          'answers_json': jsonEncode(answers),
+          'updated_at': DateTime.now().millisecondsSinceEpoch,
+        },
+        where: 'local_id = ?',
+        whereArgs: [localId],
       );
-      for (final upload in uploads) {
-        await txn.delete('outbox', where: 'id = ?', whereArgs: [upload['id']]);
-        await txn.insert('outbox', {
-          for (final e in upload.entries)
-            if (e.key != 'id') e.key: e.value,
-        });
+      await _saveAheadOfUploadsIn(txn, localId);
+      if (submit) {
+        await _enqueueIfAbsentIn(txn, 'submit', localId, submitPayload);
       }
-
-      await _clearSyncedMark(txn, draftLocalId);
+      await txn.update(
+        'drafts',
+        {'state': 'local'},
+        where: 'local_id = ? AND state = ?',
+        whereArgs: [localId, scratchState],
+      );
     });
   }
 
@@ -797,6 +852,36 @@ class OutboxDatabase {
       if (row['state'] == scratchState && (answers.isEmpty || answers == '{}')) {
         continue;
       }
+      result.putIfAbsent(
+        '${row['stage'] ?? ''}::${row['form']}',
+        () => row['local_id'] as String,
+      );
+    }
+    return result;
+  }
+
+  /// Drafts whose submit is queued and still to go, keyed `stage::form`
+  /// like [inProgressDraftsByFormStage] — the forms the project list shows
+  /// as "Submitting" rather than as whatever the server last said (which,
+  /// for a form never submitted, is "available to fill" — and starting a
+  /// second fill there is how a real duplicate gets made). A submit that
+  /// failed isn't here: its draft needs attention, and is In Progress.
+  Future<Map<String, String>> submittingDraftsByFormStage() async {
+    final db = await _database;
+    final rows = await db.rawQuery(
+      '''
+      SELECT d.local_id, d.form, d.stage
+      FROM drafts d
+      WHERE d.owner IS ? AND d.state NOT IN ('$syncedState', '$attentionState', '$conflictState')
+        AND EXISTS (SELECT 1 FROM outbox o
+                    WHERE o.draft_local_id = d.local_id AND o.kind = 'submit'
+                      AND o.status = '$pendingStatus')
+      ORDER BY d.updated_at DESC
+    ''',
+      [_owner],
+    );
+    final result = <String, String>{};
+    for (final row in rows) {
       result.putIfAbsent(
         '${row['stage'] ?? ''}::${row['form']}',
         () => row['local_id'] as String,

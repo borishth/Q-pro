@@ -41,9 +41,12 @@ Future<ProjectFormsLoad> loadProjectForms(
 
   final localDrafts = await OutboxDatabase.instance
       .inProgressDraftsByFormStage();
+  final submittingDrafts = await OutboxDatabase.instance
+      .submittingDraftsByFormStage();
 
   final entries = await collectProjectForms(
     localDrafts: localDrafts,
+    submittingDrafts: submittingDrafts,
     project: project,
     nodes: hierarchy.value.nodes,
     loadStage: (node) async {

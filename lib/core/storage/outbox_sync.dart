@@ -596,7 +596,7 @@ class OutboxSync {
       if (error is AuthException ||
           error is ValidationException ||
           _isRefusal(code)) {
-        final reason = describeError(error);
+        final reason = explainRefusal(describeError(error));
         await _db.markJobFailed(id, reason);
         await _db.setDraftState(
           draftLocalId,
@@ -662,6 +662,19 @@ class OutboxSync {
       }
     }
     await refreshPendingCount();
+  }
+
+  /// The server's reason, put in terms the user can act on where its own
+  /// wording is too terse. "Unknown question(s)" is what it says when the
+  /// form was changed while this phone held a draft of the old version.
+  @visibleForTesting
+  static String explainRefusal(String reason) {
+    if (reason.contains('Unknown question(s)')) {
+      return 'This form was changed on the server since you filled it in, '
+          'and some questions here no longer exist ($reason). Open the '
+          'draft to check your answers, then save or submit again.';
+    }
+    return reason;
   }
 
   /// Deletes the phone's copies of [draftLocalId]'s uploaded files: the

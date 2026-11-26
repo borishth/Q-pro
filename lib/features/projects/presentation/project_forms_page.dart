@@ -154,7 +154,9 @@ class _ProjectFormsPageState extends State<ProjectFormsPage> {
 
   void _open(ProjectFormEntry entry) {
     // A draft started on this device: carry on where it was left.
-    final draftId = entry.localDraftId;
+    // A draft started here, or one whose submit is queued here: open the
+    // phone's copy (the server doesn't have the latest of it yet).
+    final draftId = entry.localDraftId ?? entry.submittingDraftId;
     if (draftId != null) {
       _pushAndReload(
         FormFillPage.resume(resumeLocalId: draftId, projectId: entry.projectId),
@@ -718,7 +720,13 @@ class _ProjectFormCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (latest != null) ...[
+                        if (entry.isSubmitting) ...[
+                          const SizedBox(width: AppSpacing.sm),
+                          const StatusTag(
+                            label: 'SUBMITTING',
+                            type: TagType.yellow,
+                          ),
+                        ] else if (latest != null) ...[
                           const SizedBox(width: AppSpacing.sm),
                           StatusTag(
                             label: latest.status.toUpperCase(),
