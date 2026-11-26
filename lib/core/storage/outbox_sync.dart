@@ -162,6 +162,28 @@ class OutboxSync {
   /// left wrongly in attention after a successful submit.
   bool _repairDone = false;
   Timer? _retryTimer;
+  DateTime? _retryDue;
+
+  /// Wakes the queue after [delay] — or sooner, if a wake-up is already
+  /// due before then. There is only ever one timer: each job that fails
+  /// for now used to arm its own, and the ones overwritten kept running
+  /// with nothing able to cancel them.
+  void _armRetry(Duration delay) {
+    final due = DateTime.now().add(delay);
+    final current = _retryDue;
+    if (_retryTimer?.isActive == true &&
+        current != null &&
+        current.isBefore(due)) {
+      return;
+    }
+    _retryTimer?.cancel();
+    _retryDue = due;
+    _retryTimer = Timer(delay, () {
+      _retryDue = null;
+      wake();
+    });
+  }
+
   Future<void>? _inFlight;
 
   static const _backoff = [
@@ -248,7 +270,7 @@ class OutboxSync {
     if (!await _db.acquireSyncLease(_leaseHolder, _leaseTtl)) {
       _running = false;
       await refreshPendingCount();
-      if (pendingCount.value > 0) _retryTimer = Timer(_stallRetry, wake);
+      if (pendingCount.value > 0) _armRetry(_stallRetry);
       return;
     }
 
@@ -327,7 +349,7 @@ class OutboxSync {
     // wake-ups here, and the banner reads those states directly.
     if (!isOnline.value || _paused) return;
 
-    if (!armedRetry) _retryTimer = Timer(_stallRetry, wake);
+    if (!armedRetry) _armRetry(_stallRetry);
     status.value = SyncStatus.retrying;
   }
 
@@ -427,6 +449,7 @@ class OutboxSync {
               server,
               keepMine: jobPayload['force'] == true,
             );
+            await _db.markSaveSent(draftLocalId, toSend);
             response = await _api.saveSubmission(
               form: draft['form'] as String,
               stage: draft['stage'] as String?,
@@ -644,7 +667,7 @@ class OutboxSync {
       }
       await _db.bumpAttempt(id, describeError(error));
       final delay = _backoff[attempts.clamp(0, _backoff.length - 1)];
-      _retryTimer = Timer(delay, wake);
+      _armRetry(delay);
       return _JobOutcome.retry;
     } finally {
       if (activeJobId.value == id) activeJobId.value = null;

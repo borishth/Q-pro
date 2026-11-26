@@ -72,6 +72,13 @@ class ConflictGuard {
     );
     String norm(String k, Object? v) => jsonEncode(normalizer.normalize(k, v));
 
+    // What this phone's saves sent since the last reply that came back:
+    // the server may hold any of them, and a change that is the phone's
+    // own must not be taken for someone else's.
+    final sentSaves = OutboxDatabase.decodeSentSaves(
+      draft['save_sent_json'] as String?,
+    );
+
     final merged = Map<String, dynamic>.from(local);
     final adopted = <String, Object?>{};
     final conflicts = <String, dynamic>{};
@@ -80,7 +87,10 @@ class ConflictGuard {
       final b = norm(k, base[k]);
       final t = norm(k, theirs[k]);
       final mineChanged = local.containsKey(k) && norm(k, local[k]) != b;
-      final theirsChanged = t != b;
+      final ours = sentSaves.any(
+        (sent) => sent.containsKey(k) && norm(k, sent[k]) == t,
+      );
+      final theirsChanged = t != b && !ours;
       if (!theirsChanged) continue;
       if (!mineChanged) {
         merged[k] = theirs[k];

@@ -1336,6 +1336,7 @@ class _FormFillPageState extends State<FormFillPage>
         stored,
         server,
       );
+      await OutboxDatabase.instance.markSaveSent(localId, toSend);
       saved = await infrive.saveSubmission(
         form: draft['form'] as String,
         stage: draft['stage'] as String?,

@@ -48,7 +48,7 @@ class OutboxDatabase {
   /// the user to keep their version or take the server's.
   static const conflictState = 'conflict';
 
-  static const schemaVersion = 11;
+  static const schemaVersion = 12;
 
   Database? _db;
 
@@ -115,6 +115,17 @@ class OutboxDatabase {
     await _upgradeTo9(db);
     await _upgradeTo10(db);
     await _upgradeTo11(db);
+    await _upgradeTo12(db);
+  }
+
+  /// `drafts.save_sent_json`: the answers every update save carried since
+  /// the last reply that arrived (a list, oldest first), recorded just
+  /// before each goes out and cleared when a reply arrives. If replies are
+  /// lost, the server may hold any one of them without the phone knowing —
+  /// and without this, the next save would read the phone's own change as
+  /// someone else's and report a conflict that isn't one.
+  static Future<void> _upgradeTo12(Database db) async {
+    await db.execute('ALTER TABLE drafts ADD COLUMN save_sent_json TEXT');
   }
 
   /// Conflict detection by answers (the server's `modified` stamp doesn't
@@ -244,6 +255,9 @@ class OutboxDatabase {
     }
     if (oldVersion < 11) {
       await _upgradeTo11(db);
+    }
+    if (oldVersion < 12) {
+      await _upgradeTo12(db);
     }
   }
 
@@ -425,7 +439,8 @@ class OutboxDatabase {
   }
 
   /// Records the server's answers as the draft's common ancestor: they are
-  /// what the server holds right after a save, a create or an open.
+  /// what the server holds right after a save, a create or an open. Any
+  /// save that was in flight has its outcome now, so its record goes.
   Future<void> setServerSnapshot(
     String localId,
     Map<String, dynamic> serverAnswers,
@@ -433,10 +448,47 @@ class OutboxDatabase {
     final db = await _database;
     await db.update(
       'drafts',
-      {'server_answers_json': jsonEncode(serverAnswers)},
+      {
+        'server_answers_json': jsonEncode(serverAnswers),
+        'save_sent_json': null,
+      },
       where: 'local_id = ?',
       whereArgs: [localId],
     );
+  }
+
+  /// Notes, just before an update save goes out, the answers it carries —
+  /// alongside those of earlier saves still unanswered.
+  Future<void> markSaveSent(String localId, Map<String, dynamic> sent) async {
+    final db = await _database;
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'drafts',
+        columns: ['save_sent_json'],
+        where: 'local_id = ?',
+        whereArgs: [localId],
+      );
+      if (rows.isEmpty) return;
+      final all = decodeSentSaves(rows.first['save_sent_json'] as String?)
+        ..add(sent);
+      await txn.update(
+        'drafts',
+        {'save_sent_json': jsonEncode(all)},
+        where: 'local_id = ?',
+        whereArgs: [localId],
+      );
+    });
+  }
+
+  /// The answers of each unanswered save recorded by [markSaveSent].
+  static List<Map<String, dynamic>> decodeSentSaves(String? raw) {
+    if (raw == null || raw.isEmpty) return [];
+    final decoded = jsonDecode(raw);
+    final list = decoded is List ? decoded : [decoded];
+    return [
+      for (final m in list)
+        if (m is Map) Map<String, dynamic>.from(m),
+    ];
   }
 
   /// Records the questions in conflict and the server's answers to them.

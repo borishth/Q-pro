@@ -35,6 +35,10 @@ class _Server extends InfriveApi {
 
   Map<String, dynamic> answers = {};
   String status = 'Draft';
+
+  /// The next saves: 'lose' (stored, reply lost) or 'fail' (never
+  /// arrives).
+  final saveFates = <String>[];
   final sent = <Map<String, dynamic>>[];
   int submits = 0;
 
@@ -91,8 +95,11 @@ class _Server extends InfriveApi {
     String? expectedModified,
     bool force = false,
   }) async {
+    final fate = saveFates.isEmpty ? 'ok' : saveFates.removeAt(0);
+    if (fate == 'fail') throw NetworkException('No internet connection');
     sent.add(Map.of(answers ?? const {}));
     _store(answers ?? const {});
+    if (fate == 'lose') throw NetworkException('The server took too long');
     return _detail(submission ?? 'SUB-1');
   }
 
@@ -318,6 +325,30 @@ void main() {
       (await outbox.getDraft('d1'))!['state'],
       OutboxDatabase.conflictState,
     );
+  });
+
+  test("this phone's own unanswered saves are never taken for someone "
+      "else's change", () async {
+    // Found by the stress test: save 1 reaches the server but its reply is
+    // lost; save 2 (with more added) never arrives. The server now holds
+    // save 1's answer, which differs from both the snapshot and the phone.
+    await draft(base: base, mine: {'notes': 'first'});
+    server.saveFates.addAll(['lose', 'fail']);
+    await OutboxSync.instance.drainForTesting(); // save 1: stored, lost
+    await outbox.queueDraft('d1', patch: {'notes': 'first, then more'});
+    await OutboxSync.instance.drainForTesting(); // save 2: never arrives
+    expect(server.answers['notes'], 'first');
+
+    await OutboxSync.instance.drainForTesting(); // save 3
+
+    final d = (await outbox.getDraft('d1'))!;
+    expect(
+      d['state'],
+      isNot(OutboxDatabase.conflictState),
+      reason: 'no one else changed anything',
+    );
+    expect(server.answers['notes'], 'first, then more');
+    expect(d['save_sent_json'], isNull, reason: 'cleared once a reply came');
   });
 
   test('a cleared answer is sent as cleared', () async {
