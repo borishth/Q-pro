@@ -41,6 +41,34 @@ void main() {
       expect(draft['server_name'], isNull);
     });
 
+    test(
+      'findOpenDraftForSubmission finds an unsent edit, not the old submit',
+      () async {
+        final db = OutboxDatabase.instance;
+        // The original fill, already submitted.
+        await db.insertDraft(
+          localId: 'local-old',
+          serverName: 'SUB-1',
+          form: 'FORM-1',
+          answers: {'q1': 'first'},
+          state: OutboxDatabase.syncedState,
+        );
+        expect(await db.findOpenDraftForSubmission('SUB-1'), isNull);
+
+        // Reopened for rework.
+        await db.insertDraft(
+          localId: 'local-edit',
+          serverName: 'SUB-1',
+          form: 'FORM-1',
+          answers: {'q1': 'fixed'},
+          state: 'syncing',
+        );
+        final open = await db.findOpenDraftForSubmission('SUB-1');
+        expect(open?['local_id'], 'local-edit');
+        expect(await db.findOpenDraftForSubmission('SUB-2'), isNull);
+      },
+    );
+
     test('getDraft returns null for an unknown id', () async {
       expect(await OutboxDatabase.instance.getDraft('nope'), isNull);
     });

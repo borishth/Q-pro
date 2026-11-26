@@ -163,6 +163,24 @@ class OutboxDatabase {
     return rows.isEmpty ? null : rows.first;
   }
 
+  /// The local draft already editing server submission [serverName] and
+  /// not yet submitted, if there is one. Reopening a returned (rework)
+  /// submission continues it instead of starting a second copy. A row
+  /// left in [syncedState] by the original submit is not a match.
+  Future<Map<String, dynamic>?> findOpenDraftForSubmission(
+    String serverName,
+  ) async {
+    final db = await _database;
+    final rows = await db.query(
+      'drafts',
+      where: 'server_name = ? AND state != ? AND state != ?',
+      whereArgs: [serverName, syncedState, scratchState],
+      orderBy: 'updated_at DESC',
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
+
   Future<Map<String, dynamic>?> getDraft(String localId) async {
     final db = await _database;
     final rows =

@@ -72,6 +72,10 @@ class FormFillPage extends StatefulWidget {
   final String? formTitle;
   final String? resumeLocalId;
 
+  /// A submission the server already has (e.g. one sent back for rework)
+  /// to edit and submit again, rather than starting a new one.
+  final String? editSubmissionName;
+
   /// The project this fill is for. Limits which question sets are offered;
   /// null shows only sets that are not tied to a project.
   final String? projectId;
@@ -82,7 +86,8 @@ class FormFillPage extends StatefulWidget {
     required this.stageId,
     required this.formTitle,
     this.projectId,
-  }) : resumeLocalId = null;
+  }) : resumeLocalId = null,
+       editSubmissionName = null;
 
   /// Reopens an existing local draft (from the Drafts screen) for editing
   /// — whether it's merely queued or stuck in `attention` — instead of
@@ -93,7 +98,21 @@ class FormFillPage extends StatefulWidget {
     this.projectId,
   }) : formId = null,
        stageId = null,
-       formTitle = null;
+       formTitle = null,
+       editSubmissionName = null;
+
+  /// Opens server submission [editSubmissionName] with its current answers
+  /// for editing. The local draft carries the server name from the start,
+  /// so Save Draft updates that same submission and Submit resubmits it —
+  /// through the outbox exactly like any other draft.
+  const FormFillPage.editSubmission({
+    super.key,
+    required String this.editSubmissionName,
+    this.projectId,
+  }) : formId = null,
+       stageId = null,
+       formTitle = null,
+       resumeLocalId = null;
 
   @override
   State<FormFillPage> createState() => _FormFillPageState();
@@ -194,12 +213,88 @@ class _FormFillPageState extends State<FormFillPage> {
     // A cold GPS fix and NTP sync take seconds; start them now so a photo
     // taken later in the form doesn't wait on them.
     PhotoStampService.instance.prewarm();
+    _load();
+  }
+
+  /// Whichever way this screen was opened: a new fill, a local draft, or
+  /// a server submission to edit.
+  Future<void> _load() {
+    final editName = widget.editSubmissionName;
+    if (editName != null) return _openServerSubmission(editName);
     final resumeId = widget.resumeLocalId;
-    if (resumeId != null) {
-      _resumeDraft(resumeId);
-    } else {
-      openForm();
+    if (resumeId != null) return _resumeDraft(resumeId);
+    return openForm();
+  }
+
+  /// The server's answers as they were when [_openServerSubmission] copied
+  /// them into a new local draft. Leaving with the answers still equal to
+  /// this (and nothing saved or queued) drops that copy again, so merely
+  /// looking at a returned submission doesn't leave it "In Progress".
+  String? _editBaseline;
+
+  /// Loads a submission the server already has (one sent back for rework,
+  /// say) into a local draft that carries its server name, then opens that
+  /// draft. An earlier unsent edit of the same submission is continued
+  /// instead of being overwritten by the server's copy.
+  Future<void> _openServerSubmission(String serverName) async {
+    setState(() {
+      isLoading = true;
+      errorMessage = null;
+    });
+
+    final open = await OutboxDatabase.instance.findOpenDraftForSubmission(
+      serverName,
+    );
+    if (!mounted) return;
+    if (open != null) {
+      await _resumeDraft(open['local_id'] as String);
+      return;
     }
+
+    final SubmissionDetail detail;
+    try {
+      detail = await infrive.getSubmission(serverName);
+    } catch (error) {
+      if (!mounted) return;
+      if (isSessionExpired(error)) {
+        signOutToLogin(context);
+        return;
+      }
+      setState(() {
+        errorMessage = error is NetworkException
+            ? 'Opening a submission to edit needs a connection the first '
+                  'time. Connect and try again.'
+            : describeError(error);
+        isLoading = false;
+      });
+      return;
+    }
+    if (!mounted) return;
+
+    if (!detail.editable || detail.form.id.isEmpty) {
+      setState(() {
+        errorMessage =
+            "This submission can't be edited right now "
+            '(status: ${detail.status}).';
+        isLoading = false;
+      });
+      return;
+    }
+
+    await _cacheFormPayload(detail.form, formId: detail.form.id);
+    final localId = 'local-${DateTime.now().microsecondsSinceEpoch}';
+    await OutboxDatabase.instance.insertDraft(
+      localId: localId,
+      serverName: detail.name,
+      form: detail.form.id,
+      stage: detail.stage.isEmpty ? null : detail.stage,
+      answers: detail.answers,
+      // Same state `setDraftServerName` gives a draft the server knows.
+      state: 'syncing',
+    );
+    _editBaseline = jsonEncode(detail.answers);
+    if (!mounted) return;
+    await _resumeDraft(localId);
   }
 
   @override
@@ -336,8 +431,8 @@ class _FormFillPageState extends State<FormFillPage> {
     }
   }
 
-  Future<void> _cacheFormPayload(FormPayload form) {
-    return OutboxDatabase.instance.cachePut('form:${widget.formId!}', {
+  Future<void> _cacheFormPayload(FormPayload form, {String? formId}) {
+    return OutboxDatabase.instance.cachePut('form:${formId ?? widget.formId!}', {
       'id': form.id,
       'title': form.title,
       'version': form.version,
@@ -1203,7 +1298,18 @@ class _FormFillPageState extends State<FormFillPage> {
         pendingUploadPaths.isNotEmpty ||
         pendingPhotoPaths.values.any((paths) => paths.isNotEmpty) ||
         skippedQuestionIds.isNotEmpty;
-    if (started) {
+    final untouchedEdit =
+        _editBaseline != null &&
+        !savedToServer &&
+        pendingUploadPaths.isEmpty &&
+        pendingPhotoPaths.values.every((paths) => paths.isEmpty) &&
+        jsonEncode(answers) == _editBaseline &&
+        !await OutboxDatabase.instance.hasPendingJobs(current.name);
+    if (untouchedEdit) {
+      // Opened a returned submission and changed nothing: the server copy
+      // is still the truth, so don't keep a local one shadowing it.
+      await OutboxDatabase.instance.deleteDraftAndJobs(current.name);
+    } else if (started) {
       await _leaveScratch(current.name);
     } else if (isScratch) {
       await OutboxDatabase.instance.deleteDraftAndJobs(current.name);
@@ -2868,9 +2974,7 @@ class _FormFillPageState extends State<FormFillPage> {
                   : errorMessage != null
                   ? ErrorStateView(
                       message: errorMessage!,
-                      onRetry: widget.resumeLocalId != null
-                          ? () => _resumeDraft(widget.resumeLocalId!)
-                          : openForm,
+                      onRetry: _load,
                     )
                   : current == null
                   ? const SizedBox.shrink()

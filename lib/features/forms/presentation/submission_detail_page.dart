@@ -16,6 +16,7 @@ import '../models/question.dart';
 import '../models/rating_scale.dart';
 import '../models/submission_detail.dart';
 import '../models/transition.dart';
+import 'form_fill_page.dart';
 
 /// What the user filled in before a transition runs. [rating] is only ever
 /// set for an approval.
@@ -574,6 +575,20 @@ class _SubmissionDetailPageState extends State<SubmissionDetailPage> {
     }
   }
 
+  /// Opens [current] for editing, then reloads: a resubmit there changes
+  /// its status and the actions on offer here.
+  Future<void> openEditor(SubmissionDetail current) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => FormFillPage.editSubmission(
+          editSubmissionName: current.name,
+          projectId: current.project.isEmpty ? null : current.project,
+        ),
+      ),
+    );
+    if (mounted) fetchSubmission();
+  }
+
   Future<void> runTransition(Transition action) async {
     final current = submission;
     if (current == null) return;
@@ -858,6 +873,21 @@ class _SubmissionDetailPageState extends State<SubmissionDetailPage> {
                         ),
                     ],
                   ),
+                  // The server says this user may still change it — a
+                  // draft, or one sent back for rework. Editing goes
+                  // through the fill screen, whose Submit resubmits this
+                  // same submission instead of creating a new one.
+                  if (current.editable) ...[
+                    const SizedBox(height: AppSpacing.md),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () => openEditor(current),
+                        icon: const Icon(Icons.edit_outlined, size: 18),
+                        label: const Text('Edit answers'),
+                      ),
+                    ),
+                  ],
                   const Divider(height: 28),
                   for (final question in current.form.questions)
                     if (() {
