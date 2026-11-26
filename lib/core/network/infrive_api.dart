@@ -71,8 +71,20 @@ class InfriveApi {
 
   // ---- session and projects
 
-  Future<Me> me() async =>
-      Me.fromJson(await _call('permissions.me', {}, get: true));
+  Future<Me> me() async {
+    final raw = await _call<Map<String, dynamic>>(
+      'permissions.me',
+      {},
+      get: true,
+    );
+    await OutboxDatabase.instance.cachePut('me', raw);
+    return Me.fromJson(raw);
+  }
+
+  Future<Me?> cachedMe() async {
+    final raw = await OutboxDatabase.instance.cacheGet('me') as Map?;
+    return raw == null ? null : Me.fromJson(Map<String, dynamic>.from(raw));
+  }
 
   Future<List<Project>> listProjects() async {
     final raw = await _call<List>('projects.list_projects', {}, get: true);
@@ -97,12 +109,25 @@ class InfriveApi {
 
   /// The people on [project] (active or not), for the overview's Members
   /// tile. Open to anyone who may view the project.
-  Future<List<ProjectMember>> listMembers(String project) async =>
-      (await _call<List>('projects.list_members', {'project': project},
-              get: true))
-          .map((e) =>
-              ProjectMember.fromJson(Map<String, dynamic>.from(e as Map)))
-          .toList();
+  Future<List<ProjectMember>> listMembers(String project) async {
+    final raw = await _call<List>(
+      'projects.list_members',
+      {'project': project},
+      get: true,
+    );
+    await OutboxDatabase.instance.cachePut('members:$project', raw);
+    return _members(raw);
+  }
+
+  Future<List<ProjectMember>?> cachedMembers(String project) async {
+    final raw =
+        await OutboxDatabase.instance.cacheGet('members:$project') as List?;
+    return raw == null ? null : _members(raw);
+  }
+
+  static List<ProjectMember> _members(List raw) => raw
+      .map((e) => ProjectMember.fromJson(Map<String, dynamic>.from(e as Map)))
+      .toList();
 
   // ---- hierarchy
 
@@ -151,18 +176,57 @@ class InfriveApi {
 
   /// A form's questions on their own — read-only, so opening a form to fill
   /// it doesn't create a submission on the server.
-  Future<FormPayload> getForm(String form) async => FormPayload.fromJson(
-        Map<String, dynamic>.from(
-          await _call<Map>('forms.get_form', {'form': form}, get: true),
-        ),
-      );
+  ///
+  /// Saved on the device exactly as the server sent it (`form:<id>`), so a
+  /// form can be filled offline with every option, rule and field the
+  /// server gave — including any this app's model doesn't read yet.
+  Future<FormPayload> getForm(String form) async {
+    final raw = Map<String, dynamic>.from(
+      await _call<Map>('forms.get_form', {'form': form}, get: true),
+    );
+    await OutboxDatabase.instance.cachePut('form:$form', raw);
+    return FormPayload.fromJson(raw);
+  }
+
+  /// The saved definition of [form], or null when it has never been
+  /// downloaded to this device.
+  Future<Map<String, dynamic>?> cachedFormJson(String form) async {
+    final raw = await OutboxDatabase.instance.cacheGet('form:$form');
+    return raw is Map ? Map<String, dynamic>.from(raw) : null;
+  }
 
   // ---- submissions
 
-  Future<SubmissionDetail> getSubmission(String name) async =>
-      SubmissionDetail.fromJson(
-        await _call('forms.get_submission', {'submission': name}, get: true),
-      );
+  Future<SubmissionDetail> getSubmission(String name) async {
+    final raw = await _call<Map<String, dynamic>>(
+      'forms.get_submission',
+      {'submission': name},
+      get: true,
+    );
+    await OutboxDatabase.instance.cachePut('submission:$name', raw);
+    return SubmissionDetail.fromJson(raw);
+  }
+
+  Future<SubmissionDetail?> cachedSubmission(String name) async {
+    final raw = await OutboxDatabase.instance.cacheGet('submission:$name') as Map?;
+    return raw == null
+        ? null
+        : SubmissionDetail.fromJson(Map<String, dynamic>.from(raw));
+  }
+
+  /// One cache entry per distinct list, page size included: a one-row
+  /// "latest submission" lookup and a 50-row picker with the same filters
+  /// used to overwrite each other.
+  static String _submissionsKey(
+    String? project,
+    String? form,
+    String? stage,
+    String? status,
+    int limit,
+    int start,
+  ) =>
+      'submissions:${project ?? ''}:${form ?? ''}:${stage ?? ''}:'
+      '${status ?? ''}:$limit:$start';
 
   /// Used by the link-field picker (a Link question's answer is another
   /// submission's name) and the Stage screen's "Recent Submissions" list.
@@ -183,7 +247,7 @@ class InfriveApi {
       'start': start,
     }, get: true);
     await OutboxDatabase.instance.cachePut(
-      'submissions:${project ?? ''}:${form ?? ''}:${stage ?? ''}:${status ?? ''}',
+      _submissionsKey(project, form, stage, status, limit, start),
       raw,
     );
     return raw
@@ -196,9 +260,11 @@ class InfriveApi {
     String? form,
     String? stage,
     String? status,
+    int limit = 25,
+    int start = 0,
   }) async {
     final raw = await OutboxDatabase.instance.cacheGet(
-      'submissions:${project ?? ''}:${form ?? ''}:${stage ?? ''}:${status ?? ''}',
+      _submissionsKey(project, form, stage, status, limit, start),
     ) as List?;
     return raw
         ?.map((e) => SubmissionRow.fromJson(Map<String, dynamic>.from(e as Map)))

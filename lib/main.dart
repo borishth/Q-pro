@@ -8,6 +8,7 @@ import 'core/services/connectivity_service.dart';
 import 'core/storage/attachment_store.dart';
 import 'core/storage/outbox_db.dart';
 import 'core/storage/outbox_sync.dart';
+import 'core/sync/prefetch_service.dart';
 import 'core/theme/app_colors.dart';
 import 'core/theme/app_theme.dart';
 import 'features/auth/presentation/login_page.dart';
@@ -54,6 +55,7 @@ Future<void> main() async {
   await OutboxDatabase.instance.adoptTempUploadFiles();
   await initConnectivity();
   OutboxSync.init(infrive);
+  PrefetchService.init(infrive);
   OutboxSync.instance.start();
   runApp(QProApp(startLoggedIn: sdk.isAuthenticated));
 }

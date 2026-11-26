@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../../../core/network/app_errors.dart';
+import '../../../core/network/cache_fallback.dart';
+import '../../../core/widgets/cached_data_banner.dart';
 import '../../../core/network/file_urls.dart';
 import '../../../core/network/session.dart';
 import '../../../core/services/connectivity_service.dart';
@@ -526,6 +528,9 @@ class SubmissionDetailPage extends StatefulWidget {
 class _SubmissionDetailPageState extends State<SubmissionDetailPage> {
   bool isLoading = true;
   bool isActing = false;
+
+  /// Showing the copy saved on this phone, not the server's latest.
+  bool isShowingCachedData = false;
   String? errorMessage;
   SubmissionDetail? submission;
 
@@ -553,12 +558,16 @@ class _SubmissionDetailPageState extends State<SubmissionDetailPage> {
     });
 
     try {
-      final loaded = await infrive.getSubmission(widget.submissionName);
+      final loaded = await liveOrCached(
+        () => infrive.getSubmission(widget.submissionName),
+        () => infrive.cachedSubmission(widget.submissionName),
+      );
 
       if (!mounted) return;
 
       setState(() {
-        submission = loaded;
+        submission = loaded.value;
+        isShowingCachedData = loaded.fromCache;
         isLoading = false;
       });
     } catch (error) {
@@ -855,6 +864,14 @@ class _SubmissionDetailPageState extends State<SubmissionDetailPage> {
               child: ListView(
                 padding: const EdgeInsets.all(AppSpacing.lg),
                 children: [
+                  if (isShowingCachedData)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: AppSpacing.md),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                        child: cachedDataBanner(context),
+                      ),
+                    ),
                   Row(
                     children: [
                       Chip(label: Text(current.status)),

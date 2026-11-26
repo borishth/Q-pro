@@ -104,5 +104,6 @@ class AttachmentStore {
   /// left there by an older version of the app needs adopting.
   bool isTemp(String path) => _isTemp(path);
 
-  static String _safe(String id) => id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+  static String _safe(String id) =>
+      id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
 }

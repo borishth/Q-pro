@@ -135,9 +135,11 @@ void main() {
       final draft = await outbox.getDraft('d1');
       expect(draft!['state'], OutboxDatabase.attentionState);
       final left = await outbox.jobsForDraft('d1');
-      expect(left.map((j) => j['kind']).toList(),
-          containsAll(['upload', 'upload', 'submit']),
-          reason: 'photo 3 and the submit must survive photo 2 failing');
+      expect(
+        left.map((j) => j['kind']).toList(),
+        containsAll(['upload', 'upload', 'submit']),
+        reason: 'photo 3 and the submit must survive photo 2 failing',
+      );
       expect(
         left.where((j) => j['status'] == OutboxDatabase.failedStatus),
         hasLength(1),
@@ -176,25 +178,29 @@ void main() {
       await OutboxSync.instance.drainForTesting();
 
       expect(api.submits, ['SUB-1'], reason: 'the submit intent survived');
-      expect((await outbox.getDraft('d1'))!['state'],
-          OutboxDatabase.syncedState);
+      expect(
+        (await outbox.getDraft('d1'))!['state'],
+        OutboxDatabase.syncedState,
+      );
     });
 
-    test('submitting again revives a failed submit instead of skipping it',
-        () async {
-      await outbox.insertDraft(localId: 'd1', form: 'F', answers: const {});
-      await outbox.enqueueIfAbsent('save', 'd1');
-      await outbox.enqueueIfAbsent('submit', 'd1');
-      api.submitFailures.add(ValidationException('Answer Q4'));
-      await OutboxSync.instance.drainForTesting();
+    test(
+      'submitting again revives a failed submit instead of skipping it',
+      () async {
+        await outbox.insertDraft(localId: 'd1', form: 'F', answers: const {});
+        await outbox.enqueueIfAbsent('save', 'd1');
+        await outbox.enqueueIfAbsent('submit', 'd1');
+        api.submitFailures.add(ValidationException('Answer Q4'));
+        await OutboxSync.instance.drainForTesting();
 
-      // What the form screen does on Submit.
-      await outbox.enqueueSaveAheadOfUploads('d1');
-      await outbox.enqueueIfAbsent('submit', 'd1', payload: {'comment': 'x'});
-      await OutboxSync.instance.drainForTesting();
+        // What the form screen does on Submit.
+        await outbox.enqueueSaveAheadOfUploads('d1');
+        await outbox.enqueueIfAbsent('submit', 'd1', payload: {'comment': 'x'});
+        await OutboxSync.instance.drainForTesting();
 
-      expect(api.submits, ['SUB-1']);
-    });
+        expect(api.submits, ['SUB-1']);
+      },
+    );
   });
 
   group('a missing photo file', () {
@@ -216,53 +222,69 @@ void main() {
   });
 
   group('the attachment store', () {
-    test('adopts a temp photo, stores it relative, and resolves it back',
-        () async {
-      final docs = Directory('${sandbox.path}/docs')..createSync();
-      final temp = Directory('${sandbox.path}/cache')..createSync();
-      AttachmentStore.instance.setRootForTesting(
-        docs.path,
-        tempRoots: [temp.path],
-      );
-      final picked = File('${temp.path}/IMG_1.jpg')
-        ..writeAsBytesSync(const [9]);
+    test(
+      'adopts a temp photo, stores it relative, and resolves it back',
+      () async {
+        final docs = Directory('${sandbox.path}/docs')..createSync();
+        final temp = Directory('${sandbox.path}/cache')..createSync();
+        AttachmentStore.instance.setRootForTesting(
+          docs.path,
+          tempRoots: [temp.path],
+        );
+        final picked = File('${temp.path}/IMG_1.jpg')
+          ..writeAsBytesSync(const [9]);
 
-      final kept = await AttachmentStore.instance.adopt(
-        picked,
-        draftLocalId: 'local-1',
-      );
+        final kept = await AttachmentStore.instance.adopt(
+          picked,
+          draftLocalId: 'local-1',
+        );
 
-      expect(kept.path, startsWith('${docs.path}/attachments/local-1/'));
-      expect(kept.existsSync(), isTrue);
-      expect(picked.existsSync(), isFalse,
-          reason: 'the scratch copy in the cache folder is removed');
+        expect(kept.path, startsWith('${docs.path}/attachments/local-1/'));
+        expect(kept.existsSync(), isTrue);
+        expect(
+          picked.existsSync(),
+          isFalse,
+          reason: 'the scratch copy in the cache folder is removed',
+        );
 
-      await outbox.insertDraft(localId: 'local-1', form: 'F', answers: const {});
-      await outbox.enqueuePhotoUpload('local-1', 'Q1', kept.path);
-      final raw = (await outbox.jobsForDraft('local-1')).single['payload_json'];
-      expect(jsonDecode(raw as String)['path'], startsWith('attachments/'),
-          reason: 'stored relative, so a moved app folder still finds it');
-      expect((await outbox.pendingUploadListsForDraft('local-1'))['Q1'],
-          [kept.path]);
+        await outbox.insertDraft(
+          localId: 'local-1',
+          form: 'F',
+          answers: const {},
+        );
+        await outbox.enqueuePhotoUpload('local-1', 'Q1', kept.path);
+        final raw = (await outbox.jobsForDraft('local-1'))
+            .single['payload_json'];
+        expect(
+          jsonDecode(raw as String)['path'],
+          startsWith('attachments/'),
+          reason: 'stored relative, so a moved app folder still finds it',
+        );
+        expect((await outbox.pendingUploadListsForDraft('local-1'))['Q1'], [
+          kept.path,
+        ]);
 
-      await outbox.deleteDraftAndJobs('local-1');
-      expect(kept.existsSync(), isFalse);
-    });
+        await outbox.deleteDraftAndJobs('local-1');
+        expect(kept.existsSync(), isFalse);
+      },
+    );
 
-    test('a file picked from outside the temp folders is left in place',
-        () async {
-      final docs = Directory('${sandbox.path}/docs')..createSync();
-      AttachmentStore.instance.setRootForTesting(docs.path);
-      final original = await photo('report.pdf');
+    test(
+      'a file picked from outside the temp folders is left in place',
+      () async {
+        final docs = Directory('${sandbox.path}/docs')..createSync();
+        AttachmentStore.instance.setRootForTesting(docs.path);
+        final original = await photo('report.pdf');
 
-      final kept = await AttachmentStore.instance.adopt(
-        original,
-        draftLocalId: 'd',
-      );
+        final kept = await AttachmentStore.instance.adopt(
+          original,
+          draftLocalId: 'd',
+        );
 
-      expect(kept.path, isNot(original.path));
-      expect(original.existsSync(), isTrue);
-    });
+        expect(kept.path, isNot(original.path));
+        expect(original.existsSync(), isTrue);
+      },
+    );
 
     test('files queued by an older version are moved out of temp', () async {
       final docs = Directory('${sandbox.path}/docs')..createSync();
@@ -277,7 +299,9 @@ void main() {
       );
       await outbox.adoptTempUploadFiles();
 
-      final path = (await outbox.pendingUploadListsForDraft('d1'))['Q1']!.single;
+      final path = (await outbox.pendingUploadListsForDraft(
+        'd1',
+      ))['Q1']!.single;
       expect(path, startsWith('${docs.path}/attachments/d1/'));
       expect(File(path).existsSync(), isTrue);
       expect(old.existsSync(), isFalse);
@@ -285,27 +309,29 @@ void main() {
   });
 
   group('drafts belong to whoever is signed in', () {
-    test("one user's queued work is neither shown to nor sent for another",
-        () async {
-      await outbox.setOwner('alice@site.com');
-      await outbox.insertDraft(localId: 'a1', form: 'F', answers: const {});
-      await outbox.enqueueIfAbsent('save', 'a1');
+    test(
+      "one user's queued work is neither shown to nor sent for another",
+      () async {
+        await outbox.setOwner('alice@site.com');
+        await outbox.insertDraft(localId: 'a1', form: 'F', answers: const {});
+        await outbox.enqueueIfAbsent('save', 'a1');
 
-      await outbox.setOwner(null); // Alice logs out
-      expect(await outbox.pendingJobs(), isEmpty);
-      await outbox.setOwner('bob@site.com');
+        await outbox.setOwner(null); // Alice logs out
+        expect(await outbox.pendingJobs(), isEmpty);
+        await outbox.setOwner('bob@site.com');
 
-      expect(await outbox.pendingJobs(), isEmpty);
-      expect(await outbox.countPending(), 0);
-      expect(await outbox.getAllDrafts(), isEmpty);
-      await OutboxSync.instance.drainForTesting();
-      expect(api.saves, isEmpty, reason: "Bob's session never sends Alice's");
+        expect(await outbox.pendingJobs(), isEmpty);
+        expect(await outbox.countPending(), 0);
+        expect(await outbox.getAllDrafts(), isEmpty);
+        await OutboxSync.instance.drainForTesting();
+        expect(api.saves, isEmpty, reason: "Bob's session never sends Alice's");
 
-      await outbox.setOwner('Alice@Site.com '); // back, with stray case
-      expect(await outbox.countPending(), 1);
-      await OutboxSync.instance.drainForTesting();
-      expect(api.saves, hasLength(1));
-    });
+        await outbox.setOwner('Alice@Site.com '); // back, with stray case
+        expect(await outbox.countPending(), 1);
+        await OutboxSync.instance.drainForTesting();
+        expect(api.saves, hasLength(1));
+      },
+    );
 
     test('drafts from before owners existed go to the first sign-in, '
         'and every draft gets a request id', () async {
@@ -345,8 +371,7 @@ void main() {
     });
   });
 
-  test('a v5 database upgrades in place, keeping its drafts and jobs',
-      () async {
+  test('a v5 database upgrades in place, keeping its drafts and jobs', () async {
     final path = '${sandbox.path}/v5.db';
     final v5 = await databaseFactoryFfi.openDatabase(
       path,
@@ -396,7 +421,10 @@ void main() {
 
     expect(draft['answers_json'], contains('kept'));
     expect(draft.containsKey('owner'), isTrue);
-    expect(job['status'], OutboxDatabase.pendingStatus,
-        reason: 'jobs queued before the upgrade are still to be sent');
+    expect(
+      job['status'],
+      OutboxDatabase.pendingStatus,
+      reason: 'jobs queued before the upgrade are still to be sent',
+    );
   });
 }

@@ -3,6 +3,7 @@ import 'package:q_pro/core/widgets/skeleton.dart';
 import 'package:q_pro/core/widgets/app_card.dart';
 import 'package:q_pro/core/theme/app_theme.dart';
 
+import '../../../core/network/app_errors.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/app_nav_bar.dart';
 import '../../../core/widgets/cached_data_banner.dart';
@@ -88,15 +89,15 @@ class _ProjectFormsPageState extends State<ProjectFormsPage> {
       final result = await loadProjectForms(widget.project);
       if (!mounted) return;
       setState(() {
-        entries = result;
-        isShowingCachedData = false;
+        entries = result.entries;
+        isShowingCachedData = result.fromCache;
         errorMessage = null;
         isLoading = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        errorMessage = '$e';
+        errorMessage = describeError(e);
         isLoading = false;
       });
     }

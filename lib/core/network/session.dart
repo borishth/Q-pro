@@ -4,6 +4,7 @@ import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
 import '../../features/auth/presentation/login_page.dart';
 import '../storage/outbox_db.dart';
 import '../storage/outbox_sync.dart';
+import '../sync/prefetch_service.dart';
 import 'infrive_api.dart';
 
 /// Shared SDK instance: one FrappeSDK for the app's lifetime.
@@ -59,6 +60,7 @@ Future<void> performLogout(BuildContext context) async {
   // sign-in, which sets the owner again.
   await OutboxDatabase.instance.setOwner(null);
   await OutboxSync.instance.refreshPendingCount();
+  PrefetchService.instance.stop();
   if (!context.mounted) return;
   signOutToLogin(context);
 }

@@ -7,6 +7,7 @@ import 'package:q_pro/core/widgets/app_button.dart';
 import '../../../core/network/session.dart';
 import '../../../core/services/connectivity_service.dart';
 import '../../../core/storage/outbox_sync.dart';
+import '../../../core/sync/prefetch_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/scale_button.dart';
 import '../../../core/widgets/user_avatar.dart';
@@ -199,6 +200,8 @@ class _ProfileDrawerState extends State<ProfileDrawer>
                 const _SectionLabel('SYNC'),
                 const SizedBox(height: AppSpacing.md),
                 _buildSyncCard(),
+                const SizedBox(height: AppSpacing.md),
+                _buildOfflineFormsCard(),
                 const SizedBox(height: AppSpacing.xl),
                 _buildLogoutButton(),
                 const SizedBox(height: AppSpacing.lg),
@@ -451,6 +454,114 @@ class _ProfileDrawerState extends State<ProfileDrawer>
         );
       },
     );
+  }
+
+  /// What's downloaded for offline use, and a way to refresh it now.
+  Widget _buildOfflineFormsCard() {
+    return ValueListenableBuilder<bool>(
+      valueListenable: isOnline,
+      builder: (context, online, _) {
+        return ValueListenableBuilder<PrefetchState>(
+          valueListenable: PrefetchService.instance.state,
+          builder: (context, st, _) {
+            final String title;
+            final String subtitle;
+            if (st.running) {
+              title = 'Downloading forms…';
+              subtitle = st.total > 1
+                  ? '${st.done} of ${st.total} steps'
+                  : 'Getting your projects';
+            } else if (st.lastRun != null) {
+              title =
+                  '${st.forms} form${st.forms == 1 ? '' : 's'} ready offline';
+              subtitle = [
+                'Updated ${_ago(st.lastRun!)}',
+                if (st.failed > 0) '${st.failed} could not be fetched',
+              ].join(' · ');
+            } else {
+              title = 'Forms not downloaded yet';
+              subtitle = st.error ??
+                  (online
+                      ? 'Download them to fill forms offline'
+                      : 'Connect to download them for offline use');
+            }
+            final canRun = online && !st.running;
+
+            return _Card(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(AppSpacing.lg),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: context.colors.navy3.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(AppRadius.md),
+                        ),
+                        child: st.running
+                            ? SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  value: st.progress,
+                                  color: context.colors.navy3,
+                                ),
+                              )
+                            : Icon(
+                                Icons.download_for_offline_outlined,
+                                size: 20,
+                                color: context.colors.navy3,
+                              ),
+                      ),
+                      const SizedBox(width: AppSpacing.md),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              style: context.text.bodyLarge!.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: context.colors.text,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              subtitle,
+                              style: context.text.bodySmall!.copyWith(
+                                color: context.colors.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: canRun
+                            ? () => PrefetchService.instance.run()
+                            : null,
+                        child: Text(st.lastRun == null ? 'Download' : 'Update'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  static String _ago(DateTime at) {
+    final d = DateTime.now().difference(at);
+    if (d.inMinutes < 1) return 'just now';
+    if (d.inMinutes < 60) return '${d.inMinutes} min ago';
+    if (d.inHours < 24) return '${d.inHours} h ago';
+    return '${d.inDays} d ago';
   }
 
   Widget _buildLogoutButton() {

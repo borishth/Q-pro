@@ -3,7 +3,9 @@ import 'package:q_pro/core/theme/app_tokens.dart';
 import 'package:q_pro/core/widgets/skeleton.dart';
 
 import '../../../core/network/app_errors.dart';
+import '../../../core/network/cache_fallback.dart';
 import '../../../core/network/session.dart';
+import '../../../core/widgets/cached_data_banner.dart';
 import '../../../core/widgets/state_views.dart';
 import '../models/submission_row.dart';
 
@@ -24,6 +26,13 @@ class _LinkPickerPageState extends State<LinkPickerPage> {
   String? errorMessage;
   List<SubmissionRow> rows = [];
 
+  /// Showing the list saved on this phone, not the server's latest.
+  bool isShowingCachedData = false;
+
+  /// Page size, matched by the offline download so the saved copy is
+  /// found under the same cache key.
+  static const _limit = 50;
+
   @override
   void initState() {
     super.initState();
@@ -39,16 +48,24 @@ class _LinkPickerPageState extends State<LinkPickerPage> {
     try {
       final loaded = await guard(
         context,
-        () => infrive.getSubmissions(
-          project: widget.project,
-          form: widget.formId,
-          limit: 50,
+        () => liveOrCached(
+          () => infrive.getSubmissions(
+            project: widget.project,
+            form: widget.formId,
+            limit: _limit,
+          ),
+          () => infrive.cachedSubmissions(
+            project: widget.project,
+            form: widget.formId,
+            limit: _limit,
+          ),
         ),
       );
 
       if (!mounted) return;
       setState(() {
-        rows = loaded;
+        rows = loaded.value;
+        isShowingCachedData = loaded.fromCache;
         isLoading = false;
       });
     } catch (error) {
@@ -77,35 +94,44 @@ class _LinkPickerPageState extends State<LinkPickerPage> {
           ),
         ],
       ),
-      body: AnimatedSwitcher(
-        duration: AppMotion.medium,
-        switchInCurve: AppMotion.curve,
-        switchOutCurve: AppMotion.curve,
-        child: isLoading
-            ? const SkeletonList(semanticLabel: 'Loading')
-            : errorMessage != null
-            ? ErrorStateView(message: errorMessage!, onRetry: fetchRows)
-            : rows.isEmpty
-            ? const EmptyStateView(
-                icon: Icons.link_off_rounded,
-                title: 'Nothing to link to',
-                body:
-                    'This form has no submissions yet, so there is '
-                    'nothing to pick.',
-              )
-            : ListView.builder(
-                itemCount: rows.length,
-                itemBuilder: (context, index) {
-                  final row = rows[index];
-                  return ListTile(
-                    leading: const Icon(Icons.description_outlined),
-                    title: Text(row.name),
-                    subtitle: Text(row.status),
-                    onTap: () => Navigator.of(context).pop(row.name),
-                  );
-                },
-              ),
+      body: Column(
+        children: [
+          if (isShowingCachedData && !isLoading) cachedDataBanner(context),
+          Expanded(child: _buildBody()),
+        ],
       ),
+    );
+  }
+
+  Widget _buildBody() {
+    return AnimatedSwitcher(
+      duration: AppMotion.medium,
+      switchInCurve: AppMotion.curve,
+      switchOutCurve: AppMotion.curve,
+      child: isLoading
+          ? const SkeletonList(semanticLabel: 'Loading')
+          : errorMessage != null
+          ? ErrorStateView(message: errorMessage!, onRetry: fetchRows)
+          : rows.isEmpty
+          ? const EmptyStateView(
+              icon: Icons.link_off_rounded,
+              title: 'Nothing to link to',
+              body:
+                  'This form has no submissions yet, so there is '
+                  'nothing to pick.',
+            )
+          : ListView.builder(
+              itemCount: rows.length,
+              itemBuilder: (context, index) {
+                final row = rows[index];
+                return ListTile(
+                  leading: const Icon(Icons.description_outlined),
+                  title: Text(row.name),
+                  subtitle: Text(row.status),
+                  onTap: () => Navigator.of(context).pop(row.name),
+                );
+              },
+            ),
     );
   }
 }

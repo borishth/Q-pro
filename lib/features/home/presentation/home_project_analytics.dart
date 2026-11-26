@@ -1,8 +1,13 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart' show NetworkException;
 import 'package:q_pro/core/widgets/app_card.dart';
 import 'package:q_pro/core/theme/app_theme.dart';
 
+import '../../../core/network/cache_fallback.dart';
 import '../../../core/network/session.dart';
+import '../../../core/services/connectivity_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/scale_button.dart';
 import '../../../core/widgets/status_tag.dart';
@@ -27,9 +32,18 @@ const _availableColor = formStatusAvailableColor;
 const _inProgressColor = formStatusInProgressColor;
 const _approvalColor = formStatusApprovalColor;
 
-typedef ProjectFormsLoader = Future<List<ProjectFormEntry>> Function(
+typedef ProjectFormsLoader = Future<ProjectFormsLoad> Function(
   Project project,
 );
+
+/// Lets the dashboard's pull-to-refresh reload the analytics and wait for
+/// it, without reaching into the widget's state.
+class HomeAnalyticsController {
+  Future<void> Function()? _reload;
+
+  /// Reloads the analytics if they're on screen; otherwise does nothing.
+  Future<void> reload() => _reload?.call() ?? Future<void>.value();
+}
 
 class HomeProjectAnalytics extends StatefulWidget {
   const HomeProjectAnalytics({
@@ -43,7 +57,15 @@ class HomeProjectAnalytics extends StatefulWidget {
       0,
     ),
     this.clock = DateTime.now,
+    this.controller,
+    this.reloadWhen,
   });
+
+  final HomeAnalyticsController? controller;
+
+  /// Something that, when it fires, means fresher data is on the device
+  /// (an offline download finishing, say) — the analytics reload.
+  final Listenable? reloadWhen;
 
   /// "Now" for the time filter; tests pass a fixed date.
   final DateTime Function() clock;
@@ -72,38 +94,77 @@ class _HomeProjectAnalyticsState extends State<HomeProjectAnalytics> {
   StatsRange range = StatsRange.all;
   String? error;
 
+  /// Some of what's shown came from this device's saved copy.
+  bool fromCache = false;
+
+  bool _wasOnline = isOnline.value;
+  Future<void>? _loading;
+
   @override
   void initState() {
     super.initState();
+    widget.controller?._reload = load;
+    isOnline.addListener(_onConnectivityChanged);
+    widget.reloadWhen?.addListener(_onFresherData);
     load();
   }
 
-  Future<List<Project>> _loadProjects() async {
-    if (widget.projects != null) return widget.projects!;
-    try {
-      return await infrive.listProjects();
-    } catch (_) {
-      return await infrive.cachedProjects() ?? const [];
-    }
+  @override
+  void dispose() {
+    if (widget.controller?._reload == load) widget.controller?._reload = null;
+    isOnline.removeListener(_onConnectivityChanged);
+    widget.reloadWhen?.removeListener(_onFresherData);
+    super.dispose();
   }
 
-  Future<void> load() async {
+  /// Back online: what's on screen may be a saved copy, so fetch it fresh
+  /// without the user having to find the Retry button.
+  void _onConnectivityChanged() {
+    final online = isOnline.value;
+    if (online && !_wasOnline) unawaited(load());
+    _wasOnline = online;
+  }
+
+  void _onFresherData() => unawaited(load());
+
+  Future<Fetched<List<Project>>> _loadProjects() async {
+    if (widget.projects != null) return Fetched(widget.projects!);
+    return liveOrCached(infrive.listProjects, infrive.cachedProjects);
+  }
+
+  /// One load at a time: a reconnect and a pull-to-refresh landing
+  /// together share the pass in flight.
+  Future<void> load() => _loading ??= _load().whenComplete(() => _loading = null);
+
+  Future<void> _load() async {
     try {
-      projects = await _loadProjects();
+      final loaded = await _loadProjects();
       final all = await Future.wait([
-        for (final p in projects) widget.loadForms(p),
+        for (final p in loaded.value) widget.loadForms(p),
       ]);
       if (!mounted) return;
       setState(() {
+        projects = loaded.value;
         error = null;
-        allEntries = [for (final list in all) ...list];
+        fromCache = loaded.fromCache || all.any((l) => l.fromCache);
+        allEntries = [for (final l in all) ...l.entries];
         stats = {
           for (var i = 0; i < projects.length; i++)
-            projects[i].name: ProjectFormStats.of(all[i]),
+            projects[i].name: ProjectFormStats.of(all[i].entries),
         };
       });
+    } on NetworkException {
+      // Offline with nothing saved yet. Keep whatever is already showing.
+      if (mounted && stats == null) {
+        setState(
+          () => error = "You're offline. Analytics will show once this "
+              'phone has been online.',
+        );
+      }
     } catch (_) {
-      if (mounted) setState(() => error = "Couldn't load project analytics.");
+      if (mounted && stats == null) {
+        setState(() => error = "Couldn't load project analytics.");
+      }
     }
   }
 
@@ -156,6 +217,27 @@ class _HomeProjectAnalyticsState extends State<HomeProjectAnalytics> {
               ),
             ],
           ),
+          if (fromCache && stats != null) ...[
+            const SizedBox(height: AppSpacing.xs),
+            Row(
+              children: [
+                Icon(
+                  Icons.history_rounded,
+                  size: 14,
+                  color: context.colors.muted,
+                ),
+                const SizedBox(width: AppSpacing.xs),
+                Expanded(
+                  child: Text(
+                    'Saved from your last visit',
+                    style: context.text.bodySmall!.copyWith(
+                      color: context.colors.muted,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: AppSpacing.lg),
           if (error != null)
             _ErrorCard(message: error!, onRetry: load)

@@ -10,7 +10,9 @@ import 'package:geolocator/geolocator.dart';
 
 import '../../../core/network/session.dart';
 import '../../../core/services/place_service.dart';
+import '../../../core/network/cache_fallback.dart';
 import '../../../core/storage/outbox_sync.dart';
+import '../../../core/sync/prefetch_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/floating_bottom_nav_bar.dart';
 import '../../../core/widgets/scale_button.dart';
@@ -49,6 +51,9 @@ class _DashboardPageState extends State<DashboardPage>
   void initState() {
     super.initState();
     loadMe();
+    // Signed in from here on: keep the forms this user can fill downloaded
+    // for offline use, refreshing whenever the phone comes back online.
+    PrefetchService.instance.start();
     PlaceService.instance.refresh();
     WidgetsBinding.instance.addObserver(this);
     NotificationCenter.instance.startPolling();
@@ -94,11 +99,13 @@ class _DashboardPageState extends State<DashboardPage>
   /// auth problems.
   Future<void> loadMe() async {
     try {
-      final loaded = await infrive.me();
+      final loaded = await liveOrCached(infrive.me, infrive.cachedMe);
       if (!mounted) return;
-      setState(() => me = loaded);
+      setState(() => me = loaded.value);
     } catch (_) {}
   }
+
+  final HomeAnalyticsController _analytics = HomeAnalyticsController();
 
   Future<void> openNotifications() async {
     await Navigator.of(context)
@@ -203,6 +210,7 @@ class _DashboardPageState extends State<DashboardPage>
           onRefresh: () => Future.wait([
             loadMe(),
             PlaceService.instance.refresh(force: true),
+            _analytics.reload(),
           ]),
           color: context.colors.ink,
           backgroundColor: context.colors.card,
@@ -411,6 +419,8 @@ class _DashboardPageState extends State<DashboardPage>
                     // moving time / date / place line.
                     HomeProjectAnalytics(
                       padding: const EdgeInsets.only(top: AppSpacing.xl),
+                      controller: _analytics,
+                      reloadWhen: PrefetchService.instance.completedRuns,
                     ),
                   ],
                 ),

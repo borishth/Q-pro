@@ -943,9 +943,11 @@ class OutboxDatabase {
   }
 
   /// Clears the permission-filtered read caches on sign-out or user
-  /// change (guide section 12.6): projects, hierarchy, stage, submission
-  /// and inbox entries. Form-payload caches (`form:<id>`) are left alone
-  /// — they're just question schemas, not permission-filtered, and
+  /// change (guide section 12.6): projects, hierarchy, stage, submission,
+  /// member, inbox and profile entries, and the record of the last
+  /// offline download (so the next user gets a fresh one). Form-payload
+  /// caches (`form:<id>`) are left alone — they're just question schemas,
+  /// not permission-filtered, and
   /// keeping them lets the device still fill known forms offline after
   /// signing back in.
   Future<void> clearReadCache() async {
@@ -953,7 +955,8 @@ class OutboxDatabase {
     await db.delete(
       'cache',
       where: "key = 'projects' OR key = 'inbox' OR key = 'notifications' "
-          "OR key LIKE 'hierarchy:%' "
+          "OR key = 'me' OR key = 'prefetch:status' "
+          "OR key LIKE 'hierarchy:%' OR key LIKE 'members:%' "
           "OR key LIKE 'stage:%' OR key LIKE 'submission:%' OR key LIKE 'submissions:%'",
     );
   }

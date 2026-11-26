@@ -2,8 +2,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:q_pro/core/widgets/app_card.dart';
 import 'package:q_pro/core/theme/app_theme.dart';
 
+import '../../../core/network/cache_fallback.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/app_nav_bar.dart';
+import '../../../core/widgets/cached_data_banner.dart';
 import '../../../core/widgets/floating_bottom_nav_bar.dart';
 import '../../../core/widgets/scale_button.dart';
 import '../../../core/widgets/status_tag.dart';
@@ -73,6 +75,10 @@ class _ProjectOverviewPageState extends State<ProjectOverviewPage> {
   String? errorMessage;
   ProjectFormStats? stats;
 
+  /// The counts below come, at least in part, from this device's saved
+  /// copy — offline, or the server couldn't be reached.
+  bool isShowingCachedData = false;
+
   /// This project's forms, kept so the ring's time filter can recount them.
   /// Everything else on the page (nav cards, floating pill) stays all time.
   List<ProjectFormEntry> entries = const [];
@@ -85,9 +91,12 @@ class _ProjectOverviewPageState extends State<ProjectOverviewPage> {
   Future<void> _fetchMembers() async {
     setState(() => membersFailed = false);
     try {
-      final loaded = await infrive.listMembers(widget.project.name);
+      final loaded = await liveOrCached(
+        () => infrive.listMembers(widget.project.name),
+        () => infrive.cachedMembers(widget.project.name),
+      );
       if (!mounted) return;
-      setState(() => members = loaded);
+      setState(() => members = loaded.value);
     } catch (_) {
       if (mounted) setState(() => membersFailed = true);
     }
@@ -108,11 +117,12 @@ class _ProjectOverviewPageState extends State<ProjectOverviewPage> {
       errorMessage = null;
     });
     try {
-      final entries = await loadProjectForms(widget.project);
+      final result = await loadProjectForms(widget.project);
       if (!mounted) return;
       setState(() {
-        this.entries = entries;
-        stats = ProjectFormStats.of(entries);
+        entries = result.entries;
+        isShowingCachedData = result.fromCache;
+        stats = ProjectFormStats.of(result.entries);
         isLoading = false;
       });
     } catch (e) {
@@ -196,6 +206,7 @@ class _ProjectOverviewPageState extends State<ProjectOverviewPage> {
               ],
             ),
           ),
+          if (isShowingCachedData) cachedDataBanner(context),
           Expanded(
             child: RefreshIndicator(
               color: context.colors.ink,

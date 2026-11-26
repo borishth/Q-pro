@@ -169,8 +169,19 @@ class ProjectFormEntry {
   }
 }
 
-typedef StageLoader = Future<StageDashboard> Function(StageNode node);
-typedef LatestSubmissionLoader = Future<SubmissionRow?> Function(
+/// A stage's forms and permissions; null when it can't be had (offline
+/// and never saved), which leaves its forms out.
+typedef StageLoader = Future<StageDashboard?> Function(StageNode node);
+/// Every node of [nodes] at any depth, in tree order, whose own forms the
+/// user may open — the same rule [collectProjectForms] walks by.
+List<StageNode> reachableNodes(List<StageNode> nodes) => [
+  for (final node in nodes) ...[
+    if (node.isReachable) node,
+    ...reachableNodes(node.children),
+  ],
+];
+
+typedef LatestSubmissionLoader =Future<SubmissionRow?> Function(
   String stageId,
   String formId,
 );
@@ -231,7 +242,7 @@ Future<List<ProjectFormEntry>> _formsOf(
   Map<String, String> localDrafts,
 ) async {
   final stage = await loadStage(node);
-  if (!stage.of('Form').can('view')) return const [];
+  if (stage == null || !stage.of('Form').can('view')) return const [];
   final submissionPerm = stage.of('Form Submission');
   final canViewHistory = submissionPerm.can('view');
   final forms = stage.forms.where((f) => f.isActive).toList();

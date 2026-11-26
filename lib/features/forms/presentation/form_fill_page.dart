@@ -282,7 +282,12 @@ class _FormFillPageState extends State<FormFillPage> {
       return;
     }
 
-    await _cacheFormPayload(detail.form, formId: detail.form.id);
+    // Only when nothing is saved for this form yet: the full definition
+    // from `get_form` (or the offline download) is richer than the copy
+    // embedded in a submission, and must not be overwritten by it.
+    if (await infrive.cachedFormJson(detail.form.id) == null) {
+      await _cacheFormPayload(detail.form, formId: detail.form.id);
+    }
     final localId = 'local-${DateTime.now().microsecondsSinceEpoch}';
     await OutboxDatabase.instance.insertDraft(
       localId: localId,
@@ -400,7 +405,8 @@ class _FormFillPageState extends State<FormFillPage> {
 
     if (isOnline.value) {
       try {
-        await _cacheFormPayload(await infrive.getForm(formId));
+        // Saves the definition on the device as it goes (`form:<id>`).
+        await infrive.getForm(formId);
       } catch (error) {
         if (error is! NetworkException) {
           if (!mounted) return;
@@ -467,8 +473,9 @@ class _FormFillPageState extends State<FormFillPage> {
     if (cached == null) {
       setState(() {
         errorMessage =
-            "This form hasn't been opened online yet, so it can't be "
-            'filled offline. Connect and try again.';
+            "This form hasn't been downloaded to this phone yet, so it "
+            "can't be filled offline. Connect once and it will download "
+            'with the rest of your forms.';
         isLoading = false;
       });
       return;
@@ -1456,7 +1463,8 @@ class _FormFillPageState extends State<FormFillPage> {
     String linkFormId,
   ) {
     final current = submission;
-    final canPick = enabled && isOnline.value;
+    // Offline the picker lists the submissions saved on this phone.
+    final canPick = enabled;
     final hasValue = value != null && value.isNotEmpty;
 
     return InkWell(
