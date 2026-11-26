@@ -15,6 +15,7 @@ import 'package:q_pro/core/storage/outbox_db.dart';
 import 'package:q_pro/core/storage/outbox_sync.dart';
 import 'package:q_pro/features/forms/models/form_payload.dart';
 import 'package:q_pro/features/forms/models/submission_detail.dart';
+import 'package:q_pro/features/forms/models/submission_row.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 SubmissionDetail _detail(String name) => SubmissionDetail(
@@ -54,6 +55,16 @@ class _Api extends InfriveApi {
     saves.add((submission: submission, clientUuid: clientUuid));
     return _detail(submission ?? 'SUB-1');
   }
+
+  @override
+  Future<List<SubmissionRow>> getSubmissions({
+    String? project,
+    String? form,
+    String? stage,
+    String? status,
+    int limit = 25,
+    int start = 0,
+  }) async => const [];
 
   @override
   Future<SubmissionDetail> submit(

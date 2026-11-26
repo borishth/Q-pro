@@ -20,6 +20,7 @@ import '../../../core/services/photo_stamper.dart';
 import '../../../core/storage/attachment_store.dart';
 import '../../../core/storage/outbox_db.dart';
 import '../../../core/storage/outbox_sync.dart';
+import '../../../core/storage/submission_creator.dart';
 import '../../../core/theme/app_colors.dart';
 
 import 'package:q_pro/core/theme/app_theme.dart';
@@ -1178,24 +1179,44 @@ class _FormFillPageState extends State<FormFillPage> {
   /// Writes the draft's answers to the server — creating the submission the
   /// first time — and returns its name. The name is stored on the draft
   /// right away, so a retry updates that submission instead of creating
-  /// another one.
+  /// another one. A create goes through [SubmissionCreator], which checks
+  /// the server first when an earlier create for this draft went
+  /// unanswered, so a lost reply doesn't become a second submission.
   Future<String> _saveToServer(String localId) async {
     final draft = (await OutboxDatabase.instance.getDraft(localId))!;
     final existing = draft['server_name'] as String?;
-    final saved = await infrive.saveSubmission(
-      form: draft['form'] as String,
-      stage: draft['stage'] as String?,
-      submission: existing,
-      answers: answers,
-      clientUuid: draft['client_uuid'] as String?,
-      expectedModified: draft['base_modified'] as String?,
-    );
+    final String name;
+    SubmissionDetail? saved;
     if (existing == null) {
-      await OutboxDatabase.instance.setDraftServerName(localId, saved.name);
+      final created = await SubmissionCreator(infrive).create(draft, answers);
+      name = created.name;
+      saved = created.detail;
+      if (created.reused) {
+        // It holds what the earlier try sent; send what's here now.
+        saved = await infrive.saveSubmission(
+          form: draft['form'] as String,
+          stage: draft['stage'] as String?,
+          submission: name,
+          answers: answers,
+        );
+      }
+    } else {
+      name = existing;
+      saved = await infrive.saveSubmission(
+        form: draft['form'] as String,
+        stage: draft['stage'] as String?,
+        submission: existing,
+        answers: answers,
+        clientUuid: draft['client_uuid'] as String?,
+        expectedModified: draft['base_modified'] as String?,
+      );
     }
-    await OutboxDatabase.instance.setDraftBaseModified(localId, saved.modified);
+    await OutboxDatabase.instance.setDraftBaseModified(
+      localId,
+      saved?.modified,
+    );
     if (mounted) setState(() => isScratch = false);
-    return saved.name;
+    return name;
   }
 
   /// Takes a never-saved draft off the scratch shelf once it's headed to

@@ -16,6 +16,7 @@ import 'package:q_pro/core/storage/outbox_sync.dart';
 import 'package:q_pro/features/forms/models/form_payload.dart';
 import 'package:q_pro/features/forms/models/history_row.dart';
 import 'package:q_pro/features/forms/models/submission_detail.dart';
+import 'package:q_pro/features/forms/models/submission_row.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _StrictServer extends InfriveApi {
@@ -86,6 +87,27 @@ class _StrictServer extends InfriveApi {
     log.add('submit');
     return _detail(submission);
   }
+
+  @override
+  Future<List<SubmissionRow>> getSubmissions({
+    String? project,
+    String? form,
+    String? stage,
+    String? status,
+    int limit = 25,
+    int start = 0,
+  }) async => [
+    for (final e in this.status.entries)
+      if (status == null || e.value == status)
+        SubmissionRow(
+          name: e.key,
+          form: 'F',
+          project: 'P',
+          stage: 'S',
+          status: e.value,
+          submittedBy: 'ravi@site.com',
+        ),
+  ];
 
   @override
   Future<SubmissionDetail> getSubmission(String name) async {

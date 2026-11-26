@@ -48,7 +48,7 @@ class OutboxDatabase {
   /// the user to keep their version or take the server's.
   static const conflictState = 'conflict';
 
-  static const schemaVersion = 7;
+  static const schemaVersion = 8;
 
   Database? _db;
 
@@ -111,6 +111,25 @@ class OutboxDatabase {
     ''');
     await _upgradeTo6(db);
     await _upgradeTo7(db);
+    await _upgradeTo8(db);
+  }
+
+  /// Bookkeeping for creating a draft's submission on the server, the one
+  /// request that isn't safe to repeat (the backend has no way to spot a
+  /// repeat). Recorded on the draft, not on a job, because both the form
+  /// screen and the outbox can create:
+  /// - `create_sent_at`: set just before a create is sent, cleared once its
+  ///   outcome is known. Still set means a create may have reached the
+  ///   server without the phone hearing back.
+  /// - `create_sent_json`: the answers that create carried, to recognise
+  ///   the submission it made.
+  /// - `create_baseline_json`: this user's drafts of the form on the stage
+  ///   that already existed before the first attempt, so an older draft
+  ///   with the same answers is never mistaken for the new one.
+  static Future<void> _upgradeTo8(Database db) async {
+    await db.execute('ALTER TABLE drafts ADD COLUMN create_sent_at INTEGER');
+    await db.execute('ALTER TABLE drafts ADD COLUMN create_sent_json TEXT');
+    await db.execute('ALTER TABLE drafts ADD COLUMN create_baseline_json TEXT');
   }
 
   /// `drafts.base_modified`: the server's `modified` stamp of the version
@@ -166,6 +185,9 @@ class OutboxDatabase {
     }
     if (oldVersion < 7) {
       await _upgradeTo7(db);
+    }
+    if (oldVersion < 8) {
+      await _upgradeTo8(db);
     }
   }
 
@@ -348,14 +370,70 @@ class OutboxDatabase {
     );
   }
 
+  /// Records the server's name for the draft. Its create is settled with
+  /// it, in the same write, so a crash can never leave the name recorded
+  /// but the create still looking unanswered (or the reverse).
   Future<void> setDraftServerName(String localId, String serverName) async {
     final db = await _database;
     await db.update(
       'drafts',
-      {'server_name': serverName, 'state': 'syncing'},
+      {
+        'server_name': serverName,
+        'state': 'syncing',
+        'create_sent_at': null,
+        'create_sent_json': null,
+        'create_baseline_json': null,
+      },
       where: 'local_id = ?',
       whereArgs: [localId],
     );
+  }
+
+  // ---- creating on the server (see _upgradeTo8)
+
+  /// Notes, before a create is sent, that it is about to be and what it
+  /// carries. [baseline] is kept from the first attempt on: later attempts
+  /// pass null and leave it as it was.
+  Future<void> markCreateSent(
+    String localId, {
+    required Map<String, dynamic> answers,
+    List<String>? baseline,
+  }) async {
+    final db = await _database;
+    await db.update(
+      'drafts',
+      {
+        'create_sent_at': DateTime.now().millisecondsSinceEpoch,
+        'create_sent_json': jsonEncode(answers),
+        if (baseline != null) 'create_baseline_json': jsonEncode(baseline),
+      },
+      where: 'local_id = ?',
+      whereArgs: [localId],
+    );
+  }
+
+  /// The server refused the create, so it made nothing: nothing to look
+  /// for next time. The baseline is kept for the next attempt.
+  Future<void> clearCreateSent(String localId) async {
+    final db = await _database;
+    await db.update(
+      'drafts',
+      {'create_sent_at': null, 'create_sent_json': null},
+      where: 'local_id = ?',
+      whereArgs: [localId],
+    );
+  }
+
+  /// Every server submission some draft on this phone already stands for,
+  /// whoever it belongs to — none of them can be another draft's.
+  Future<Set<String>> linkedServerNames() async {
+    final db = await _database;
+    final rows = await db.query(
+      'drafts',
+      columns: ['server_name'],
+      where: 'server_name IS NOT NULL',
+    );
+    return {for (final r in rows) r['server_name'] as String};
   }
 
   Future<void> setDraftState(

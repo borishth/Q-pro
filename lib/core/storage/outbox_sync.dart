@@ -14,6 +14,7 @@ import '../services/connectivity_service.dart';
 import '../utils/ids.dart';
 import 'attachment_store.dart';
 import 'outbox_db.dart';
+import 'submission_creator.dart';
 
 /// What the outbox is doing right now, so the banner can say something
 /// true. Without this it could only guess from [OutboxSync.pendingCount],
@@ -83,7 +84,7 @@ enum _JobOutcome {
 /// *other* drafts still get a turn — satisfying "different submissions
 /// may sync in parallel" without actually firing concurrent requests.
 class OutboxSync {
-  OutboxSync._(this._api, this._upload);
+  OutboxSync._(this._api, this._upload) : _creator = SubmissionCreator(_api);
 
   static OutboxSync? _instance;
   static OutboxSync get instance => _instance!;
@@ -110,6 +111,7 @@ class OutboxSync {
 
   final InfriveApi _api;
   final AttachmentUploader _upload;
+  final SubmissionCreator _creator;
   final _db = OutboxDatabase.instance;
   final ValueNotifier<int> pendingCount = ValueNotifier<int>(0);
 
@@ -377,21 +379,27 @@ class OutboxSync {
             // request succeeded but the app died before recording the
             // name locally — reuse it instead of creating another one.
             final existingResult = job['result'] as String?;
-            if (existingResult == null) {
-              response = await _api.saveSubmission(
-                form: draft['form'] as String,
-                stage: draft['stage'] as String?,
-                answers: answers,
-                // Lets the server hand back the submission it already
-                // made if a previous attempt's reply was lost.
-                clientUuid: draft['client_uuid'] as String?,
-              );
+            if (existingResult != null) {
+              // The reply arrived on an earlier try; the app died before
+              // the name was recorded. Nothing to send.
+              await _db.setDraftServerName(draftLocalId, existingResult);
+            } else {
+              // Checks the server first if an earlier try went unanswered,
+              // so a lost reply doesn't become a second submission.
+              final created = await _creator.create(draft, answers);
+              response = created.detail;
+              await _db.setJobResult(id, created.name);
+              // Found the one an earlier try made: it holds the answers
+              // that try carried. Bring it up to date with the current ones.
+              if (created.reused) {
+                response = await _api.saveSubmission(
+                  form: draft['form'] as String,
+                  stage: draft['stage'] as String?,
+                  submission: created.name,
+                  answers: answers,
+                );
+              }
             }
-            final resultName = existingResult ?? response!.name;
-            if (existingResult == null) {
-              await _db.setJobResult(id, resultName);
-            }
-            await _db.setDraftServerName(draftLocalId, resultName);
           } else {
             // Updating an already-known submission. Safe to repeat; the
             // stamp it carries lets the server refuse to overwrite a newer
