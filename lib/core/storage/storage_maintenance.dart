@@ -145,6 +145,10 @@ class StorageMaintenance {
     final referenced = <String>{
       for (final job in await OutboxDatabase.instance.allUploadJobs())
         if (_pathOf(job) case final p?) store.resolve(p),
+      // Uploaded, but the server's form doesn't point at them yet: kept
+      // until it does.
+      for (final p in await OutboxDatabase.instance.allKeptUploadedPaths())
+        store.resolve(p),
     };
 
     var removed = 0;

@@ -16,6 +16,7 @@ import 'attachment_store.dart';
 import 'outbox_db.dart';
 import 'submission_creator.dart';
 import 'submission_submitter.dart';
+import 'upload_checker.dart';
 
 /// What the outbox is doing right now, so the banner can say something
 /// true. Without this it could only guess from [OutboxSync.pendingCount],
@@ -87,7 +88,8 @@ enum _JobOutcome {
 class OutboxSync {
   OutboxSync._(this._api, this._upload)
     : _creator = SubmissionCreator(_api),
-      _submitter = SubmissionSubmitter(_api);
+      _submitter = SubmissionSubmitter(_api),
+      _uploadChecker = UploadChecker(_api);
 
   static OutboxSync? _instance;
   static OutboxSync get instance => _instance!;
@@ -116,6 +118,7 @@ class OutboxSync {
   final AttachmentUploader _upload;
   final SubmissionCreator _creator;
   final SubmissionSubmitter _submitter;
+  final UploadChecker _uploadChecker;
   final _db = OutboxDatabase.instance;
   final ValueNotifier<int> pendingCount = ValueNotifier<int>(0);
 
@@ -373,6 +376,7 @@ class OutboxSync {
             await _db.deleteJob(id);
             if (!await _db.hasPendingJobs(draftLocalId)) {
               await _db.markDraftSynced(draftLocalId);
+              await _releaseUploadedFiles(draftLocalId);
             }
             return _JobOutcome.handled;
           }
@@ -453,26 +457,50 @@ class OutboxSync {
               return _JobOutcome.handled;
             }
 
-            url = await _upload(
-              file,
-              submission: serverName,
-              clientFileId: payload['fileId'] as String?,
-            );
+            // An earlier try went out and no reply came back: the file
+            // may be on the server already. Look before sending a copy.
+            final found = job['upload_sent_at'] == null
+                ? null
+                : await _uploadChecker.findUploaded(
+                    submission: serverName,
+                    fileName: file.uri.pathSegments.last,
+                    me: _db.currentOwner,
+                  );
+            if (found != null) {
+              url = found;
+            } else {
+              await _db.markUploadSent(id);
+              try {
+                url = await _upload(
+                  file,
+                  submission: serverName,
+                  clientFileId: payload['fileId'] as String?,
+                );
+              } catch (e) {
+                // Refused: nothing was stored, so nothing to look for.
+                if (_uploadMadeNothing(e)) await _db.clearUploadSent(id);
+                rethrow;
+              }
+            }
             await _db.setJobResult(id, url);
           }
 
-          // The file is on the server now; don't leave a copy behind in
-          // local storage.
-          unawaited(file.delete().catchError((_) => file));
-
           // Cancelled while it was uploading (the photo was removed, or its
-          // question hidden): the answer must not get it back.
+          // question hidden): the answer must not get it back, and the copy
+          // on the phone isn't needed.
           if (!await _db.jobExists(id)) {
+            unawaited(file.delete().then((_) {}, onError: (_) {}));
             if (!await _db.hasPendingJobs(draftLocalId)) {
               await _db.markDraftSynced(draftLocalId);
+              await _releaseUploadedFiles(draftLocalId);
             }
             return _JobOutcome.handled;
           }
+
+          // On the server now, but its copy of the form doesn't point at
+          // it until the save or submit carrying the link goes through.
+          // Until then the phone keeps its own copy.
+          await _db.addUploadedPath(draftLocalId, file.path);
 
           // Re-read the answers rather than reuse the copy from before the
           // upload: the user may have changed something in the meantime.
@@ -534,6 +562,8 @@ class OutboxSync {
       // clear themselves.
       if (!await _db.hasPendingJobs(draftLocalId)) {
         await _db.markDraftSynced(draftLocalId);
+        // The save or submit that just went through carried every link.
+        await _releaseUploadedFiles(draftLocalId);
         _announceSynced(draft, response);
       }
       return _JobOutcome.handled;
@@ -623,6 +653,7 @@ class OutboxSync {
         );
         if (editable.contains(server.status) || !submittedByMe) continue;
         await _db.markDraftSubmitted(draft['local_id'] as String);
+        await _releaseUploadedFiles(draft['local_id'] as String);
       } on NetworkException {
         _repairDone = false; // try again on a later pass
         return;
@@ -631,6 +662,23 @@ class OutboxSync {
       }
     }
     await refreshPendingCount();
+  }
+
+  /// Deletes the phone's copies of [draftLocalId]'s uploaded files: the
+  /// server's form now points at every one of them.
+  Future<void> _releaseUploadedFiles(String draftLocalId) async {
+    for (final path in await _db.takeUploadedPaths(draftLocalId)) {
+      try {
+        await File(path).delete();
+      } catch (_) {}
+    }
+  }
+
+  /// The server refused the upload (4xx), so it stored nothing. A timeout,
+  /// a lost connection or a 5xx prove nothing either way.
+  static bool _uploadMadeNothing(Object e) {
+    if (e is UploadRejected) return e.statusCode >= 400 && e.statusCode < 500;
+    return SubmissionCreator.madeNothing(e);
   }
 
   void _announceSynced(Map<String, dynamic> draft, SubmissionDetail? response) {

@@ -48,7 +48,7 @@ class OutboxDatabase {
   /// the user to keep their version or take the server's.
   static const conflictState = 'conflict';
 
-  static const schemaVersion = 9;
+  static const schemaVersion = 10;
 
   Database? _db;
 
@@ -113,6 +113,22 @@ class OutboxDatabase {
     await _upgradeTo7(db);
     await _upgradeTo8(db);
     await _upgradeTo9(db);
+    await _upgradeTo10(db);
+  }
+
+  /// Bookkeeping for photo and file uploads, which the server can't spot
+  /// a repeat of either (with S3 storage, Frappe's own duplicate check
+  /// never finds the earlier copy):
+  /// - `outbox.upload_sent_at`: set just before an upload is sent, cleared
+  ///   once its outcome is known. Still set means the file may have reached
+  ///   the server without the phone hearing back.
+  /// - `drafts.uploaded_paths_json`: files on this phone that have reached
+  ///   the server but that the server's copy of the form doesn't point at
+  ///   yet. Kept until the draft's save or submit carrying their links goes
+  ///   through, then deleted.
+  static Future<void> _upgradeTo10(Database db) async {
+    await db.execute('ALTER TABLE outbox ADD COLUMN upload_sent_at INTEGER');
+    await db.execute('ALTER TABLE drafts ADD COLUMN uploaded_paths_json TEXT');
   }
 
   /// Bookkeeping for submitting, which isn't safe to repeat either: a
@@ -208,6 +224,9 @@ class OutboxDatabase {
     }
     if (oldVersion < 9) {
       await _upgradeTo9(db);
+    }
+    if (oldVersion < 10) {
+      await _upgradeTo10(db);
     }
   }
 
@@ -1112,10 +1131,105 @@ class OutboxDatabase {
     final db = await _database;
     await db.update(
       'outbox',
-      {'result': result},
+      // The outcome is known now: whatever was in flight has landed.
+      {'result': result, 'upload_sent_at': null},
       where: 'id = ?',
       whereArgs: [id],
     );
+  }
+
+  // ---- uploads (see _upgradeTo10)
+
+  /// Notes, just before an upload goes out, that it is about to.
+  Future<void> markUploadSent(int id) async {
+    final db = await _database;
+    await db.update(
+      'outbox',
+      {'upload_sent_at': DateTime.now().millisecondsSinceEpoch},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  /// The server refused the upload, so it stored nothing.
+  Future<void> clearUploadSent(int id) async {
+    final db = await _database;
+    await db.update(
+      'outbox',
+      {'upload_sent_at': null},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  /// Keeps [path] — uploaded, but not yet pointed at by the server's copy
+  /// of the form — until [takeUploadedPaths] hands it back.
+  Future<void> addUploadedPath(String localId, String path) async {
+    final db = await _database;
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'drafts',
+        columns: ['uploaded_paths_json'],
+        where: 'local_id = ?',
+        whereArgs: [localId],
+      );
+      if (rows.isEmpty) return;
+      final stored = AttachmentStore.instance.toStored(path);
+      final paths = _decodePaths(rows.first['uploaded_paths_json']);
+      if (!paths.contains(stored)) paths.add(stored);
+      await txn.update(
+        'drafts',
+        {'uploaded_paths_json': jsonEncode(paths)},
+        where: 'local_id = ?',
+        whereArgs: [localId],
+      );
+    });
+  }
+
+  /// The uploaded files of [localId] whose links have now reached the
+  /// server in a save or submit — resolved to real paths, and forgotten.
+  Future<List<String>> takeUploadedPaths(String localId) async {
+    final db = await _database;
+    return db.transaction((txn) async {
+      final rows = await txn.query(
+        'drafts',
+        columns: ['uploaded_paths_json'],
+        where: 'local_id = ?',
+        whereArgs: [localId],
+      );
+      if (rows.isEmpty) return const <String>[];
+      await txn.update(
+        'drafts',
+        {'uploaded_paths_json': null},
+        where: 'local_id = ?',
+        whereArgs: [localId],
+      );
+      return [
+        for (final p in _decodePaths(rows.first['uploaded_paths_json']))
+          AttachmentStore.instance.resolve(p),
+      ];
+    });
+  }
+
+  /// Every kept uploaded file on the device, whoever's draft it is — for
+  /// the cleanup, which must leave them alone.
+  Future<List<String>> allKeptUploadedPaths() async {
+    final db = await _database;
+    final rows = await db.query(
+      'drafts',
+      columns: ['uploaded_paths_json'],
+      where: 'uploaded_paths_json IS NOT NULL',
+    );
+    return [for (final r in rows) ..._decodePaths(r['uploaded_paths_json'])];
+  }
+
+  static List<String> _decodePaths(Object? raw) {
+    if (raw is! String || raw.isEmpty) return <String>[];
+    try {
+      return [for (final p in jsonDecode(raw) as List) '$p'];
+    } catch (_) {
+      return <String>[];
+    }
   }
 
   Future<void> bumpAttempt(int id, String error) async {

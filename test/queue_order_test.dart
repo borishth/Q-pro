@@ -109,6 +109,13 @@ class _StrictServer extends InfriveApi {
         ),
   ];
 
+  /// Files it stored, as Frappe's File list shows them.
+  final files = <Map<String, dynamic>>[];
+
+  @override
+  Future<List<Map<String, dynamic>>> uploadedFiles(String submission) async =>
+      files;
+
   @override
   Future<SubmissionDetail> getSubmission(String name) async {
     if (unreachable) throw NetworkException('No internet connection');
@@ -146,6 +153,11 @@ void main() {
           throw failures.removeAt(0);
         }
         server.log.add('upload $name');
+        server.files.add({
+          'file_name': name,
+          'file_url': '/files/$name',
+          'owner': 'ravi@site.com',
+        });
         return '/files/$name';
       },
     );

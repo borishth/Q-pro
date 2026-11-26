@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
 
@@ -302,6 +303,41 @@ class InfriveApi {
     return raw
         ?.map((e) => SubmissionRow.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
+  }
+
+  /// Files attached to [submission] that this user may see, oldest first,
+  /// from Frappe's standard File list (`/api/resource/File`) — not an app
+  /// API. Frappe shows a user who isn't a System User only the files they
+  /// uploaded. Used to find an upload whose reply was lost.
+  Future<List<Map<String, dynamic>>> uploadedFiles(String submission) async {
+    final dynamic res;
+    try {
+      res = await _client.rest
+          .get(
+            '/api/resource/File',
+            queryParams: {
+              'filters': jsonEncode([
+                ['attached_to_doctype', '=', 'Form Submission'],
+                ['attached_to_name', '=', submission],
+              ]),
+              'fields': jsonEncode(['name', 'file_name', 'file_url', 'owner']),
+              'order_by': 'creation asc',
+              'limit_page_length': 500,
+            },
+          )
+          .timeout(readTimeout);
+    } on TimeoutException {
+      reportConnectionFailure();
+      throw NetworkException('The server took too long to respond');
+    } on NetworkException {
+      reportConnectionFailure();
+      rethrow;
+    }
+    final data = res is Map ? res['data'] : null;
+    return [
+      for (final f in (data as List? ?? const []))
+        if (f is Map) Map<String, dynamic>.from(f),
+    ];
   }
 
   Future<void> deleteSubmission(String submission) =>
