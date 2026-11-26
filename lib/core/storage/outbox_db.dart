@@ -895,6 +895,80 @@ class OutboxDatabase {
     return rows.isNotEmpty;
   }
 
+  /// Whether [draftLocalId] has a job of [kind] queued, pending or failed.
+  Future<bool> hasJobOfKind(String draftLocalId, String kind) async {
+    final db = await _database;
+    final rows = await db.query(
+      'outbox',
+      columns: ['id'],
+      where: 'draft_local_id = ? AND kind = ?',
+      whereArgs: [draftLocalId, kind],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  /// Whether [draftLocalId] has any job besides [exceptId], pending or
+  /// failed. A submit waits for this to be false: everything else for the
+  /// draft — its photos above all — must be on the server first.
+  Future<bool> hasOtherJobs(String draftLocalId, {required int exceptId}) async {
+    final db = await _database;
+    final rows = await db.query(
+      'outbox',
+      columns: ['id'],
+      where: 'draft_local_id = ? AND id != ?',
+      whereArgs: [draftLocalId, exceptId],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  /// The server's wording when it refuses to change a submission that has
+  /// left its editable state (`submission_service.assert_editable`).
+  static const notEditableMarker = 'can no longer be edited';
+
+  /// The signed-in user's drafts left in attention by a save the server
+  /// refused as "no longer editable", with nothing else of theirs queued
+  /// but such failed saves — what an earlier version left behind after a
+  /// successful submit, when it queued a save after the submit by mistake.
+  Future<List<Map<String, dynamic>>> draftsRefusedAsNotEditable() async {
+    final db = await _database;
+    return db.rawQuery(
+      '''
+      SELECT d.* FROM drafts d
+      WHERE d.owner IS ? AND d.state = ? AND d.server_name IS NOT NULL
+        AND d.error LIKE ?
+        AND NOT EXISTS (SELECT 1 FROM outbox o
+                        WHERE o.draft_local_id = d.local_id
+                          AND NOT (o.kind = 'save' AND o.status = ?))
+      ''',
+      [_owner, attentionState, '%$notEditableMarker%', failedStatus],
+    );
+  }
+
+  /// Records [localId] as submitted: clears its leftover jobs and error and
+  /// stamps it done, so the Drafts screen shows it as a receipt.
+  Future<void> markDraftSubmitted(String localId) async {
+    final db = await _database;
+    await db.transaction((txn) async {
+      await txn.delete(
+        'outbox',
+        where: 'draft_local_id = ?',
+        whereArgs: [localId],
+      );
+      await txn.update(
+        'drafts',
+        {
+          'state': syncedState,
+          'error': null,
+          'synced_at': DateTime.now().millisecondsSinceEpoch,
+        },
+        where: 'local_id = ?',
+        whereArgs: [localId],
+      );
+    });
+  }
+
   Future<void> deleteJob(int id) async {
     final db = await _database;
     await db.delete('outbox', where: 'id = ?', whereArgs: [id]);

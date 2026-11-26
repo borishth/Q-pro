@@ -115,8 +115,9 @@ class OutboxSync {
 
   /// What the queue is doing, so the banner can tell "working on it" apart
   /// from "stopped, and waiting on you".
-  final ValueNotifier<SyncStatus> status =
-      ValueNotifier<SyncStatus>(SyncStatus.idle);
+  final ValueNotifier<SyncStatus> status = ValueNotifier<SyncStatus>(
+    SyncStatus.idle,
+  );
 
   /// The outbox row id currently mid-network-call, or null between jobs —
   /// lets the Drafts screen show "uploading now" on the right item instead
@@ -144,6 +145,10 @@ class OutboxSync {
 
   bool _running = false;
   bool _paused = false;
+
+  /// Whether this process has already looked for drafts an earlier version
+  /// left wrongly in attention after a successful submit.
+  bool _repairDone = false;
   Timer? _retryTimer;
   Future<void>? _inFlight;
 
@@ -240,14 +245,23 @@ class OutboxSync {
     var armedRetry = false;
 
     try {
-      // Jobs set aside this pass (backoff or blocked on an earlier job for
-      // the same draft) so other drafts' jobs still get tried.
-      final deferredThisPass = <int>{};
+      if (!_repairDone) await _repairSubmittedDrafts();
+
+      // Jobs set aside this pass, so other drafts' jobs still get tried:
+      // - backing off after a temporary failure: set aside for the rest of
+      //   the pass, whatever else happens (its timer brings it back);
+      // - waiting on another job of its own draft (job id -> draft): tried
+      //   again as soon as a job of that draft goes through, so a submit
+      //   waiting on its draft's last upload or save goes straight after
+      //   it, not a minute later.
+      final backingOff = <int>{};
+      final waiting = <int, String>{};
 
       while (isOnline.value && !_paused) {
-        final jobs = (await _db.pendingJobs())
-            .where((j) => !deferredThisPass.contains(j['id'] as int))
-            .toList();
+        final jobs = (await _db.pendingJobs()).where((j) {
+          final id = j['id'] as int;
+          return !backingOff.contains(id) && !waiting.containsKey(id);
+        }).toList();
         await refreshPendingCount();
         if (jobs.isEmpty) break;
 
@@ -258,11 +272,20 @@ class OutboxSync {
         if (!await _db.acquireSyncLease(_leaseHolder, _leaseTtl)) break;
 
         final job = jobs.first;
+        final id = job['id'] as int;
+        final draftId = job['draft_local_id'] as String;
         final outcome = await _runJob(job);
-        if (outcome == _JobOutcome.paused) return;
-        if (outcome == _JobOutcome.handled) continue;
-        if (outcome == _JobOutcome.retry) armedRetry = true;
-        deferredThisPass.add(job['id'] as int);
+        switch (outcome) {
+          case _JobOutcome.paused:
+            return;
+          case _JobOutcome.handled:
+            waiting.removeWhere((_, d) => d == draftId);
+          case _JobOutcome.retry:
+            armedRetry = true;
+            backingOff.add(id);
+          case _JobOutcome.blocked:
+            waiting[id] = draftId;
+        }
       }
     } finally {
       _running = false;
@@ -298,10 +321,10 @@ class OutboxSync {
 
   /// The HTTP status behind a failed call, when the server answered at all.
   static int? _statusCodeOf(Object error) => switch (error) {
-        FrappeException(:final statusCode) => statusCode,
-        UploadRejected(:final statusCode) => statusCode,
-        _ => null,
-      };
+    FrappeException(:final statusCode) => statusCode,
+    UploadRejected(:final statusCode) => statusCode,
+    _ => null,
+  };
 
   /// A 4xx the server means: retrying won't change its answer. 408 (request
   /// timeout) and 429 (too many requests) are the exceptions: they invite a
@@ -338,6 +361,15 @@ class OutboxSync {
 
       switch (kind) {
         case 'save':
+          // Already submitted: the server refuses any change now, and the
+          // submit carried the answers. Nothing left for a save to do.
+          if (draft['state'] == OutboxDatabase.syncedState) {
+            await _db.deleteJob(id);
+            if (!await _db.hasPendingJobs(draftLocalId)) {
+              await _db.markDraftSynced(draftLocalId);
+            }
+            return _JobOutcome.handled;
+          }
           if (serverName == null) {
             // Creating the submission for the first time is the one `save`
             // call that isn't naturally idempotent (a repeat creates a
@@ -437,7 +469,7 @@ class OutboxSync {
             fresh == null
                 ? answers
                 : jsonDecode(fresh['answers_json'] as String)
-                    as Map<String, dynamic>,
+                      as Map<String, dynamic>,
           );
           if (payload['append'] == true) {
             // A question that takes several photos: add this one's link.
@@ -446,17 +478,30 @@ class OutboxSync {
             updated[questionId] = url;
           }
           await _db.updateDraftAnswers(draftLocalId, updated);
-          await _db.enqueueIfAbsent('save', draftLocalId);
+          // The link has to reach the server. A queued submit sends the
+          // answers itself — photo links included — and comes last, so it
+          // carries this one. Queue a save only when there's no submit: a
+          // save queued now would run *after* the submit and be refused,
+          // since a submitted form can't be edited.
+          if (!await _db.hasJobOfKind(draftLocalId, 'submit')) {
+            await _db.enqueueIfAbsent('save', draftLocalId);
+          }
 
         case 'submit':
           if (serverName == null) return _JobOutcome.blocked;
+          // Last, and alone: every photo must be on the server (and in the
+          // answers) before the form goes, because nothing can be added
+          // once it's submitted. An upload waiting on a retry holds the
+          // submit back; its retry timer wakes the queue again.
+          if (await _db.hasOtherJobs(draftLocalId, exceptId: id)) {
+            return _JobOutcome.blocked;
+          }
           // Carries whatever the form screen attached when it queued this
           // — today that is the note about skipped questions.
           final raw = job['payload_json'] as String?;
           final comment = raw == null
               ? null
-              : (jsonDecode(raw) as Map<String, dynamic>)['comment']
-                    as String?;
+              : (jsonDecode(raw) as Map<String, dynamic>)['comment'] as String?;
           response = await _api.submit(
             serverName,
             answers: answers,
@@ -539,6 +584,38 @@ class OutboxSync {
     } finally {
       if (activeJobId.value == id) activeJobId.value = null;
     }
+  }
+
+  /// Puts right drafts an earlier version showed as "Needs attention"
+  /// although they had been submitted. It queued a save after the submit;
+  /// the server refused it ("… can no longer be edited") and the draft was
+  /// marked as failed.
+  ///
+  /// Only acted on when the server confirms it: the submission is past its
+  /// editable statuses and its history shows this user acting on it. Any
+  /// other case is left exactly as it is, for the user to see.
+  Future<void> _repairSubmittedDrafts() async {
+    _repairDone = true;
+    final me = _db.currentOwner;
+    if (me == null) return;
+    for (final draft in await _db.draftsRefusedAsNotEditable()) {
+      final name = draft['server_name'] as String;
+      try {
+        final server = await _api.getSubmission(name);
+        const editable = {'Draft', 'Rework Required'};
+        final submittedByMe = server.history.any(
+          (h) => h.by.trim().toLowerCase() == me,
+        );
+        if (editable.contains(server.status) || !submittedByMe) continue;
+        await _db.markDraftSubmitted(draft['local_id'] as String);
+      } on NetworkException {
+        _repairDone = false; // try again on a later pass
+        return;
+      } catch (_) {
+        // Can't confirm (no access, gone): leave it for the user.
+      }
+    }
+    await refreshPendingCount();
   }
 
   void _announceSynced(Map<String, dynamic> draft, SubmissionDetail? response) {
