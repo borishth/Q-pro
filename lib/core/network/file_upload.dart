@@ -6,6 +6,7 @@ import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart' show NetworkException;
 
 import 'package:http/http.dart' as http;
 
+import '../services/connectivity_service.dart';
 import 'infrive_api.dart';
 import 'session.dart';
 
@@ -63,10 +64,13 @@ Future<String> uploadAttachment(
       await request.send().timeout(limit),
     ).timeout(limit);
   } on TimeoutException {
+    reportConnectionFailure();
     throw NetworkException('The upload took too long');
   } on SocketException {
+    reportConnectionFailure();
     throw NetworkException('No internet connection');
   } on http.ClientException catch (e) {
+    reportConnectionFailure();
     throw NetworkException('Upload failed: ${e.message}');
   }
   if (response.statusCode < 200 || response.statusCode >= 300) {

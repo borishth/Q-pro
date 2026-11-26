@@ -298,6 +298,12 @@ class _FormFillPageState extends State<FormFillPage> {
       // Same state `setDraftServerName` gives a draft the server knows.
       state: 'syncing',
     );
+    // The version being edited: a save is refused if someone else changes
+    // it in the meantime (once the server checks).
+    await OutboxDatabase.instance.setDraftBaseModified(
+      localId,
+      detail.modified,
+    );
     _editBaseline = jsonEncode(detail.answers);
     if (!mounted) return;
     await _resumeDraft(localId);
@@ -1182,10 +1188,12 @@ class _FormFillPageState extends State<FormFillPage> {
       submission: existing,
       answers: answers,
       clientUuid: draft['client_uuid'] as String?,
+      expectedModified: draft['base_modified'] as String?,
     );
     if (existing == null) {
       await OutboxDatabase.instance.setDraftServerName(localId, saved.name);
     }
+    await OutboxDatabase.instance.setDraftBaseModified(localId, saved.modified);
     if (mounted) setState(() => isScratch = false);
     return saved.name;
   }

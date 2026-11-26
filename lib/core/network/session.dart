@@ -4,6 +4,7 @@ import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
 import '../../features/auth/presentation/login_page.dart';
 import '../storage/outbox_db.dart';
 import '../storage/outbox_sync.dart';
+import '../sync/background_sync.dart';
 import '../sync/prefetch_service.dart';
 import 'infrive_api.dart';
 
@@ -61,6 +62,7 @@ Future<void> performLogout(BuildContext context) async {
   await OutboxDatabase.instance.setOwner(null);
   await OutboxSync.instance.refreshPendingCount();
   PrefetchService.instance.stop();
+  await BackgroundSync.cancel();
   if (!context.mounted) return;
   signOutToLogin(context);
 }

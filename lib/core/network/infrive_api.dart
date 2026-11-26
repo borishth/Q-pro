@@ -13,6 +13,7 @@ import '../../features/projects/models/project.dart';
 import '../../features/projects/models/project_member.dart';
 import '../../features/stages/models/hierarchy.dart';
 import '../../features/stages/models/stage_dashboard.dart';
+import '../services/connectivity_service.dart';
 import '../storage/outbox_db.dart';
 
 /// Wraps every `infrive_app.api.*` call. Screens call this, never `sdk.api`
@@ -41,6 +42,33 @@ class InfriveApi {
     defaultValue: false,
   );
 
+  /// Whether updating a submission sends the `modified` stamp the phone
+  /// last saw (`expected_modified`), so the server can refuse to overwrite
+  /// someone else's newer change, and `force` when the user chose to keep
+  /// theirs anyway. **Off until the backend supports it**, for the same
+  /// reason as [sendRequestIds].
+  static const sendConflictChecks = bool.fromEnvironment(
+    'SEND_CONFLICT_CHECKS',
+    defaultValue: false,
+  );
+
+  /// Frappe's `exc_type` for the server's "someone else changed this"
+  /// refusal.
+  static const conflictExcType = 'SubmissionConflict';
+
+  /// Whether [error] is the server refusing a save because the submission
+  /// changed since this phone last saw it.
+  static bool isConflict(Object error) {
+    final body = switch (error) {
+      ValidationException(:final errors) => errors,
+      ApiException(:final details) => details,
+      _ => null,
+    };
+    // Only the server's own marker counts: Frappe also answers 409 for
+    // things like a duplicate entry, which is a refusal, not a conflict.
+    return body is Map && body['exc_type'] == conflictExcType;
+  }
+
   Map<String, dynamic> _clean(Map<String, dynamic> args) =>
       {for (final e in args.entries) if (e.value != null) e.key: e.value};
 
@@ -63,7 +91,12 @@ class InfriveApi {
       // fallback and the outbox's retry handle it. For a write this is
       // ambiguous — the server may have done it — which the outbox's
       // job `result` bookkeeping and the server's request ids cover.
+      reportConnectionFailure();
       throw NetworkException('The server took too long to respond');
+    } on NetworkException {
+      // Maybe the signal died without the phone noticing: check now.
+      reportConnectionFailure();
+      rethrow;
     }
     final body = res as Map<String, dynamic>;
     return body['message'] as T;
@@ -282,6 +315,8 @@ class InfriveApi {
     String? remarks,
     String? parentSubmission,
     String? clientUuid,
+    String? expectedModified,
+    bool force = false,
   }) async =>
       SubmissionDetail.fromJson(await _call('forms.save_submission', {
         'form': form,
@@ -291,6 +326,10 @@ class InfriveApi {
         'remarks': remarks,
         'parent_submission': parentSubmission,
         if (sendRequestIds) 'client_uuid': clientUuid,
+        if (sendConflictChecks && submission != null) ...{
+          'expected_modified': expectedModified,
+          if (force) 'force': 1,
+        },
       }));
 
   Future<SubmissionDetail> submit(

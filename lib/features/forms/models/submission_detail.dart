@@ -20,6 +20,7 @@ class SubmissionDetail {
     required this.history,
     this.currentRole,
     this.currentAssignee,
+    this.modified,
   });
 
   final String name;
@@ -34,6 +35,10 @@ class SubmissionDetail {
   final List<HistoryRow> history;
   final String? currentRole;
   final String? currentAssignee;
+
+  /// The server's last-changed stamp, when it sends one — what a conflict
+  /// check compares against.
+  final String? modified;
 
   factory SubmissionDetail.fromJson(Map<String, dynamic> json) =>
       SubmissionDetail(
@@ -59,5 +64,6 @@ class SubmissionDetail {
         ],
         currentRole: json['current_role']?.toString(),
         currentAssignee: json['current_assignee']?.toString(),
+        modified: json['modified']?.toString(),
       );
 }

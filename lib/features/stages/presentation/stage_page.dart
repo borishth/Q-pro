@@ -5,6 +5,7 @@ import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../../../core/network/app_errors.dart';
 import '../../../core/network/session.dart';
+import '../../../core/storage/outbox_sync.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/app_nav_bar.dart';
 import '../../../core/widgets/cached_data_banner.dart';
@@ -67,8 +68,24 @@ class _StagePageState extends State<StagePage> {
     super.initState();
     if (widget.canAccessOwnContent) {
       fetchStage();
+      OutboxSync.instance.lastSynced.addListener(_onDraftSynced);
     } else {
       isLoading = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    OutboxSync.instance.lastSynced.removeListener(_onDraftSynced);
+    super.dispose();
+  }
+
+  /// A form on this stage just finished syncing: its counts and recent
+  /// submissions have changed.
+  void _onDraftSynced() {
+    if (mounted &&
+        OutboxSync.instance.lastSynced.value?.stage == widget.stageId) {
+      fetchStage();
     }
   }
 

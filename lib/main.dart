@@ -1,31 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
 
-import 'core/network/infrive_api.dart';
+import 'core/bootstrap.dart';
+import 'core/config.dart';
 import 'core/network/session.dart';
 import 'core/services/connectivity_service.dart';
-import 'core/storage/attachment_store.dart';
 import 'core/storage/outbox_db.dart';
 import 'core/storage/outbox_sync.dart';
-import 'core/sync/prefetch_service.dart';
+import 'core/storage/storage_maintenance.dart';
+import 'core/sync/background_sync.dart';
+import 'core/sync/sync_refresh.dart';
 import 'core/theme/app_colors.dart';
 import 'core/theme/app_theme.dart';
 import 'features/auth/presentation/login_page.dart';
 import 'features/home/presentation/dashboard_page.dart';
-
-/// The deployed backend, so a plain `flutter run` or release build lands on the
-/// real site with no flags. Override at launch with
-/// `--dart-define=API_BASE_URL=...` to point at a local bench — e.g.
-/// `http://10.0.2.2:8800/` for the Android emulator, which can't reach the
-/// dev machine's LAN IP the way a real phone on the same WiFi can.
-///
-/// Site root only: the SDK appends `/api/method/...` itself, so a `/api`
-/// suffix here would double up.
-const _baseUrl = String.fromEnvironment(
-  'API_BASE_URL',
-  defaultValue: 'https://erp.infriveprojects.com/',
-);
 
 /// Whether the app follows the phone's light / dark setting. Off for now:
 /// the app is always light. The dark theme stays fully in place
@@ -39,24 +27,14 @@ Future<void> main() async {
       followDeviceTheme &&
       WidgetsBinding.instance.platformDispatcher.platformBrightness ==
           Brightness.dark;
-  sdk = FrappeSDK(baseUrl: _baseUrl);
-  // Restore the stored session ourselves rather than `initialize(true)`:
-  // that also runs the SDK's own doctype/metadata sync before the first
-  // frame, which this app never uses and which, offline or on a weak
-  // signal, only delays startup.
-  await sdk.initialize();
-  await sdk.auth.restoreSession();
-  infrive = InfriveApi(sdk.api);
-  await AttachmentStore.instance.init();
-  // Drafts belong to whoever is signed in; only theirs are shown or sent.
-  await OutboxDatabase.instance.setOwner(
-    sdk.isAuthenticated ? sdk.auth.currentUserInfo?.email : null,
-  );
+  await initCoreServices();
   await OutboxDatabase.instance.adoptTempUploadFiles();
-  await initConnectivity();
-  OutboxSync.init(infrive);
-  PrefetchService.init(infrive);
+  await initConnectivity(baseUrl: apiBaseUrl);
+  SyncCacheRefresher(infrive).attach(OutboxSync.instance);
   OutboxSync.instance.start();
+  await BackgroundSync.init();
+  // Housekeeping, off the startup path.
+  StorageMaintenance.runIfDue();
   runApp(QProApp(startLoggedIn: sdk.isAuthenticated));
 }
 
@@ -83,6 +61,13 @@ class _QProAppState extends State<QProApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  /// Back in the foreground: whatever was queued while the app sat in the
+  /// background (or the OS paused its timers) gets another go now.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) OutboxSync.instance.wake();
   }
 
   @override

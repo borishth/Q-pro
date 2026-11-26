@@ -48,6 +48,8 @@ class _Api extends InfriveApi {
     String? remarks,
     String? parentSubmission,
     String? clientUuid,
+    String? expectedModified,
+    bool force = false,
   }) async {
     saves.add((submission: submission, clientUuid: clientUuid));
     return _detail(submission ?? 'SUB-1');

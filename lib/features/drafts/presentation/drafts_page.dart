@@ -130,6 +130,64 @@ class _DraftsPageState extends State<DraftsPage> {
     fetchDrafts();
   }
 
+  /// After a conflict: send this phone's version anyway, overwriting the
+  /// change someone else made on the server.
+  Future<void> keepMine(String localId) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Keep your version?'),
+        content: const Text(
+          'Your answers will replace the ones someone else saved on the '
+          'server since you last synced.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Keep mine'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await OutboxDatabase.instance.keepMineAfterConflict(localId);
+    OutboxSync.instance.wake();
+    fetchDrafts();
+  }
+
+  /// After a conflict: drop this phone's version; the server's stays.
+  Future<void> useTheirs(String localId) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Use the server version?'),
+        content: const Text(
+          'Your unsent changes on this phone are removed. The version on '
+          'the server is kept, and you can open and edit it from the '
+          'project.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Use theirs'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await OutboxDatabase.instance.deleteDraftAndJobs(localId);
+    await OutboxSync.instance.refreshPendingCount();
+    fetchDrafts();
+  }
+
   Future<void> discard(String localId) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -168,12 +226,18 @@ class _DraftsPageState extends State<DraftsPage> {
     final synced = isSynced(draft);
     final submitted = isSubmitted(draft);
     // Only a draft still waiting to sync has a failure worth showing.
-    final failure = state != 'attention' && !synced
+    final conflict = state == OutboxDatabase.conflictState;
+    final failure = state != 'attention' && !conflict && !synced
         ? lastFailureByDraft[localId]
         : null;
 
     final (label, color, icon) = switch (state) {
       'attention' => ('Needs attention', AppColors.red, Icons.error_outline),
+      OutboxDatabase.conflictState => (
+        'Changed on server',
+        AppColors.orange2,
+        Icons.call_split_rounded,
+      ),
       _ when submitted => ('Submitted', AppColors.green, Icons.check_circle),
       _ when synced => ('Synced', AppColors.green, Icons.check_circle),
       'syncing' => ('Uploading', AppColors.info, Icons.cloud_upload_outlined),
@@ -242,7 +306,16 @@ class _DraftsPageState extends State<DraftsPage> {
                   onPressed: () => edit(localId),
                   child: Text(submitted ? 'View' : 'Edit'),
                 ),
-                if (state == 'attention')
+                if (conflict) ...[
+                  FilledButton.tonal(
+                    onPressed: () => keepMine(localId),
+                    child: const Text('Keep mine'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => useTheirs(localId),
+                    child: const Text('Use theirs'),
+                  ),
+                ] else if (state == 'attention')
                   FilledButton.tonal(
                     onPressed: () => retry(localId),
                     child: const Text('Retry'),
@@ -252,7 +325,9 @@ class _DraftsPageState extends State<DraftsPage> {
                     onPressed: () => OutboxSync.instance.wake(),
                     child: const Text('Retry now'),
                   ),
-                if (synced)
+                if (conflict)
+                  const SizedBox.shrink()
+                else if (synced)
                   OutlinedButton.icon(
                     onPressed: () => clear(localId),
                     icon: const Icon(Icons.clear, size: 18),

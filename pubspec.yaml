@@ -77,6 +77,7 @@ dependencies:
   shared_preferences: ^2.5.5
   material_ui: ^1.7.0
   cupertino_ui: ^1.1.7
+  workmanager: ^0.10.10
 
 dev_dependencies:
   flutter_test:

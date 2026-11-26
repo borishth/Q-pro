@@ -107,6 +107,12 @@ class _DashboardPageState extends State<DashboardPage>
 
   final HomeAnalyticsController _analytics = HomeAnalyticsController();
 
+  /// Fresher data is on the phone: a download finished, or a draft synced.
+  final Listenable _analyticsReload = Listenable.merge([
+    PrefetchService.instance.completedRuns,
+    OutboxSync.instance.lastSynced,
+  ]);
+
   Future<void> openNotifications() async {
     await Navigator.of(context)
         .push(MaterialPageRoute(builder: (_) => const NotificationsPage()));
@@ -420,7 +426,7 @@ class _DashboardPageState extends State<DashboardPage>
                     HomeProjectAnalytics(
                       padding: const EdgeInsets.only(top: AppSpacing.xl),
                       controller: _analytics,
-                      reloadWhen: PrefetchService.instance.completedRuns,
+                      reloadWhen: _analyticsReload,
                     ),
                   ],
                 ),

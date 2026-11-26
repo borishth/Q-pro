@@ -9,7 +9,9 @@ import '../network/app_errors.dart';
 import '../network/file_upload.dart';
 import '../network/file_urls.dart';
 import '../network/infrive_api.dart';
+import '../../features/forms/models/submission_detail.dart';
 import '../services/connectivity_service.dart';
+import '../utils/ids.dart';
 import 'attachment_store.dart';
 import 'outbox_db.dart';
 
@@ -30,6 +32,25 @@ enum SyncStatus {
   /// A 401 stopped the queue. Nothing further is tried until the user
   /// signs in again, which calls [OutboxSync.resume].
   paused,
+}
+
+/// A draft whose last queued job just went through, so screens showing
+/// that form or stage know their saved copy is out of date.
+@immutable
+class SyncedDraft {
+  const SyncedDraft({
+    required this.localId,
+    required this.serverName,
+    required this.form,
+    this.stage,
+    this.project,
+  });
+
+  final String localId;
+  final String serverName;
+  final String form;
+  final String? stage;
+  final String? project;
 }
 
 enum _JobOutcome {
@@ -102,6 +123,25 @@ class OutboxSync {
   /// of just "waiting" for everything queued.
   final ValueNotifier<int?> activeJobId = ValueNotifier<int?>(null);
 
+  /// The last draft to finish syncing. Screens reload when it changes,
+  /// and the app refreshes its saved copies of what that draft touched.
+  final ValueNotifier<SyncedDraft?> lastSynced = ValueNotifier(null);
+
+  /// Called when a pass ends with work still queued — the app uses it to
+  /// ask Android to run the queue once there's a network, even if the app
+  /// has been closed by then. Unset in tests.
+  static void Function()? onWorkLeftOver;
+
+  /// How many times a job that keeps failing for want of a connection or
+  /// a working server is tried before it's set aside for the user. With
+  /// the backoff below that is about an hour and a half of trying.
+  static const maxAttempts = 10;
+
+  /// Names this isolate in the outbox's lease, so the app and a background
+  /// task never drain at the same time.
+  final String _leaseHolder = newClientId();
+  static const _leaseTtl = Duration(minutes: 5);
+
   bool _running = false;
   bool _paused = false;
   Timer? _retryTimer;
@@ -149,6 +189,9 @@ class OutboxSync {
   @visibleForTesting
   Future<void> drainForTesting() => _drain();
 
+  /// Runs one pass and waits for it: what a background task calls.
+  Future<void> drainOnce() => _drain();
+
   /// The pass currently in flight, including one a fire-and-forget
   /// [wake] started. Tests that go through [resume] or [start] need this
   /// to await the work they kicked off; `pumpEventQueue` only guesses at
@@ -168,13 +211,29 @@ class OutboxSync {
     // Can't drain — but a job was very likely just enqueued, so recount
     // anyway. Returning early without this left the banner and the Drafts
     // badge showing a stale zero for work that was already waiting.
-    if (_paused || !isOnline.value) return refreshPendingCount();
+    if (_paused || !isOnline.value) return _countWhileStopped();
     return _inFlight = _drainPass();
+  }
+
+  /// Offline (or paused), work that's waiting still needs someone to send
+  /// it once a network appears — even if the app has been closed by then.
+  Future<void> _countWhileStopped() async {
+    await refreshPendingCount();
+    if (!_paused && pendingCount.value > 0) onWorkLeftOver?.call();
   }
 
   Future<void> _drainPass() async {
     _running = true;
     _retryTimer?.cancel();
+
+    // Another isolate (a background task, or the app while this is one) is
+    // draining right now. Come back shortly rather than race it.
+    if (!await _db.acquireSyncLease(_leaseHolder, _leaseTtl)) {
+      _running = false;
+      await refreshPendingCount();
+      if (pendingCount.value > 0) _retryTimer = Timer(_stallRetry, wake);
+      return;
+    }
 
     // Whether anything armed its own backoff timer this pass; if nothing
     // did, `_settle` arms one rather than leaving the queue stranded.
@@ -194,6 +253,10 @@ class OutboxSync {
 
         status.value = SyncStatus.syncing;
 
+        // Renewed before every job, so a long pass keeps it and a pass
+        // whose process was killed lets go within the lease's lifetime.
+        if (!await _db.acquireSyncLease(_leaseHolder, _leaseTtl)) break;
+
         final job = jobs.first;
         final outcome = await _runJob(job);
         if (outcome == _JobOutcome.paused) return;
@@ -203,6 +266,7 @@ class OutboxSync {
       }
     } finally {
       _running = false;
+      await _db.releaseSyncLease(_leaseHolder);
     }
 
     await _settle(armedRetry: armedRetry);
@@ -221,6 +285,8 @@ class OutboxSync {
       status.value = SyncStatus.idle;
       return;
     }
+
+    onWorkLeftOver?.call();
 
     // Offline or paused: the connectivity listener and `resume` are the
     // wake-ups here, and the banner reads those states directly.
@@ -256,15 +322,19 @@ class OutboxSync {
     }
     // Stopped on something the user has to see to. Its jobs stay exactly
     // as they are until a retry or an edit puts the draft back in line.
-    if (draft['state'] == OutboxDatabase.attentionState) {
+    if (draft['state'] == OutboxDatabase.attentionState ||
+        draft['state'] == OutboxDatabase.conflictState) {
       return _JobOutcome.blocked;
     }
 
     activeJobId.value = id;
+    // What the server sent back for this job, when it sent the submission.
+    SubmissionDetail? response;
     try {
       final answers =
           jsonDecode(draft['answers_json'] as String) as Map<String, dynamic>;
       final serverName = draft['server_name'] as String?;
+      final jobPayload = _payloadOf(job);
 
       switch (kind) {
         case 'save':
@@ -275,30 +345,35 @@ class OutboxSync {
             // request succeeded but the app died before recording the
             // name locally — reuse it instead of creating another one.
             final existingResult = job['result'] as String?;
-            final resultName = existingResult ??
-                (await _api.saveSubmission(
-                  form: draft['form'] as String,
-                  stage: draft['stage'] as String?,
-                  answers: answers,
-                  // Lets the server hand back the submission it already
-                  // made if a previous attempt's reply was lost.
-                  clientUuid: draft['client_uuid'] as String?,
-                ))
-                    .name;
+            if (existingResult == null) {
+              response = await _api.saveSubmission(
+                form: draft['form'] as String,
+                stage: draft['stage'] as String?,
+                answers: answers,
+                // Lets the server hand back the submission it already
+                // made if a previous attempt's reply was lost.
+                clientUuid: draft['client_uuid'] as String?,
+              );
+            }
+            final resultName = existingResult ?? response!.name;
             if (existingResult == null) {
               await _db.setJobResult(id, resultName);
             }
             await _db.setDraftServerName(draftLocalId, resultName);
           } else {
-            // Updating an already-known submission is a plain overwrite —
-            // safe to repeat with no duplication risk.
-            await _api.saveSubmission(
+            // Updating an already-known submission. Safe to repeat; the
+            // stamp it carries lets the server refuse to overwrite a newer
+            // change someone else made (unless the user chose theirs).
+            response = await _api.saveSubmission(
               form: draft['form'] as String,
               stage: draft['stage'] as String?,
               submission: serverName,
               answers: answers,
+              expectedModified: draft['base_modified'] as String?,
+              force: jobPayload['force'] == true,
             );
           }
+          await _db.setDraftBaseModified(draftLocalId, response?.modified);
 
         case 'upload':
           // Needs the draft's server name first — its `save` job (a lower
@@ -382,8 +457,13 @@ class OutboxSync {
               ? null
               : (jsonDecode(raw) as Map<String, dynamic>)['comment']
                     as String?;
-          await _api.submit(serverName, answers: answers, comment: comment);
+          response = await _api.submit(
+            serverName,
+            answers: answers,
+            comment: comment,
+          );
           await _db.setDraftState(draftLocalId, OutboxDatabase.syncedState);
+          await _db.setDraftBaseModified(draftLocalId, response.modified);
       }
 
       await _db.deleteJob(id);
@@ -394,6 +474,7 @@ class OutboxSync {
       // clear themselves.
       if (!await _db.hasPendingJobs(draftLocalId)) {
         await _db.markDraftSynced(draftLocalId);
+        _announceSynced(draft, response);
       }
       return _JobOutcome.handled;
     } catch (error) {
@@ -402,6 +483,21 @@ class OutboxSync {
         _paused = true;
         status.value = SyncStatus.paused;
         return _JobOutcome.paused;
+      }
+      // Someone changed this submission on the server since the phone
+      // last saw it. Overwriting would silently lose their change, and
+      // retrying gets the same answer: stop and let the user choose.
+      if (InfriveApi.isConflict(error)) {
+        const reason =
+            'Someone changed this submission on the server since you last '
+            'saved it. Keep your version, or take theirs.';
+        await _db.markJobFailed(id, reason);
+        await _db.setDraftState(
+          draftLocalId,
+          OutboxDatabase.conflictState,
+          error: reason,
+        );
+        return _JobOutcome.handled;
       }
       // The server answered and said no: no permission, invalid data, a
       // missing record, a file it won't take. Retrying sends the same
@@ -420,7 +516,22 @@ class OutboxSync {
         return _JobOutcome.handled;
       }
       // No connection, a timeout, or the server failing (5xx, 408, 429):
-      // worth trying again later.
+      // worth trying again later — up to a point. Past it, the job is set
+      // aside with the reason so the user sees it's stuck, rather than the
+      // banner saying "retrying" for ever.
+      if (attempts + 1 >= maxAttempts) {
+        final reason =
+            "Couldn't get this to the server after $maxAttempts tries "
+            '(${describeError(error)}). Tap Retry to try again.';
+        await _db.bumpAttempt(id, describeError(error));
+        await _db.markJobFailed(id, reason);
+        await _db.setDraftState(
+          draftLocalId,
+          OutboxDatabase.attentionState,
+          error: reason,
+        );
+        return _JobOutcome.handled;
+      }
       await _db.bumpAttempt(id, describeError(error));
       final delay = _backoff[attempts.clamp(0, _backoff.length - 1)];
       _retryTimer = Timer(delay, wake);
@@ -430,4 +541,23 @@ class OutboxSync {
     }
   }
 
+  void _announceSynced(Map<String, dynamic> draft, SubmissionDetail? response) {
+    final name = response?.name ?? draft['server_name'] as String?;
+    if (name == null || name.isEmpty) return;
+    final project = response?.project;
+    lastSynced.value = SyncedDraft(
+      localId: draft['local_id'] as String,
+      serverName: name,
+      form: draft['form'] as String,
+      stage: draft['stage'] as String?,
+      project: project == null || project.isEmpty ? null : project,
+    );
+  }
+
+  static Map<String, dynamic> _payloadOf(Map<String, dynamic> job) {
+    final raw = job['payload_json'] as String?;
+    if (raw == null) return const {};
+    final decoded = jsonDecode(raw);
+    return decoded is Map<String, dynamic> ? decoded : const {};
+  }
 }

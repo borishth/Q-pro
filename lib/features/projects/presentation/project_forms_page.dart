@@ -4,6 +4,7 @@ import 'package:q_pro/core/widgets/app_card.dart';
 import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../../../core/network/app_errors.dart';
+import '../../../core/storage/outbox_sync.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/app_nav_bar.dart';
 import '../../../core/widgets/cached_data_banner.dart';
@@ -76,12 +77,19 @@ class _ProjectFormsPageState extends State<ProjectFormsPage> {
   void initState() {
     super.initState();
     fetchForms();
+    OutboxSync.instance.lastSynced.addListener(_onDraftSynced);
   }
 
   @override
   void dispose() {
+    OutboxSync.instance.lastSynced.removeListener(_onDraftSynced);
     _searchController.dispose();
     super.dispose();
+  }
+
+  /// A draft finished syncing: a form here may have moved tab.
+  void _onDraftSynced() {
+    if (mounted) fetchForms();
   }
 
   Future<void> fetchForms() async {

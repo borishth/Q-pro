@@ -87,6 +87,12 @@ class AttachmentStore {
     return '$root/$stored';
   }
 
+  /// The folder every kept file lives under, once [init] has run.
+  Directory? get attachmentsDir {
+    final root = _root;
+    return root == null ? null : Directory('$root/$_folder');
+  }
+
   /// Removes everything kept for a discarded draft.
   Future<void> deleteForDraft(String draftLocalId) async {
     final root = _root;

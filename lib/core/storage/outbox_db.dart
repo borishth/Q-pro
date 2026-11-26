@@ -43,7 +43,12 @@ class OutboxDatabase {
   /// what was asked for in the first place.
   static const failedStatus = 'failed';
 
-  static const schemaVersion = 6;
+  /// `drafts.state` of a draft the server says was changed by someone
+  /// else since this phone last saw it. Waits, like [attentionState], for
+  /// the user to keep their version or take the server's.
+  static const conflictState = 'conflict';
+
+  static const schemaVersion = 7;
 
   Database? _db;
 
@@ -55,6 +60,10 @@ class OutboxDatabase {
   String? get currentOwner => _owner;
 
   Future<Database> get _database async => _db ??= await _open();
+
+  /// The database itself, for housekeeping that spans tables
+  /// ([StorageMaintenance]). Everything else goes through this class.
+  Future<Database> get rawDatabase => _database;
 
   Future<Database> _open() async {
     final path = await getDatabasesPath();
@@ -101,6 +110,26 @@ class OutboxDatabase {
       )
     ''');
     await _upgradeTo6(db);
+    await _upgradeTo7(db);
+  }
+
+  /// `drafts.base_modified`: the server's `modified` stamp of the version
+  /// this draft was last in step with, for conflict checks. `sync_lease`:
+  /// one row naming which isolate may drain the outbox right now — the
+  /// app and a background task can both be alive, and must never send the
+  /// same job twice.
+  static Future<void> _upgradeTo7(Database db) async {
+    await db.execute('ALTER TABLE drafts ADD COLUMN base_modified TEXT');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_lease (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        holder TEXT,
+        expires_at INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute(
+      'INSERT OR IGNORE INTO sync_lease (id, holder, expires_at) VALUES (1, NULL, 0)',
+    );
   }
 
   /// Owner and client id on drafts, a status on jobs, and the indexes the
@@ -134,6 +163,9 @@ class OutboxDatabase {
     }
     if (oldVersion < 6) {
       await _upgradeTo6(db);
+    }
+    if (oldVersion < 7) {
+      await _upgradeTo7(db);
     }
   }
 
@@ -360,7 +392,7 @@ class OutboxDatabase {
     return db.rawQuery('''
       SELECT DISTINCT d.* FROM drafts d
       WHERE d.owner IS ? AND d.state != '$scratchState'
-        AND (d.state = '$attentionState'
+        AND (d.state IN ('$attentionState', '$conflictState')
          OR d.server_name IS NULL
          OR d.synced_at IS NOT NULL
          OR EXISTS (SELECT 1 FROM outbox o WHERE o.draft_local_id = d.local_id))
@@ -449,7 +481,8 @@ class OutboxDatabase {
       where: 'local_id = ?',
       whereArgs: [localId],
     );
-    if (rows.isEmpty || rows.first['state'] != attentionState) return;
+    final state = rows.isEmpty ? null : rows.first['state'];
+    if (state != attentionState && state != conflictState) return;
     await db.update(
       'drafts',
       {
@@ -740,7 +773,7 @@ class OutboxDatabase {
       LEFT JOIN drafts d ON d.local_id = o.draft_local_id
       WHERE o.status = '$pendingStatus'
         AND (d.local_id IS NULL
-             OR (d.owner IS ? AND d.state != '$attentionState'))
+             OR (d.owner IS ? AND d.state NOT IN ('$attentionState', '$conflictState')))
       ORDER BY o.id ASC
     ''', [_owner]);
   }
@@ -902,7 +935,7 @@ class OutboxDatabase {
       LEFT JOIN drafts d ON d.local_id = o.draft_local_id
       WHERE o.status = '$pendingStatus'
         AND (d.local_id IS NULL
-             OR (d.owner IS ? AND d.state NOT IN ('$scratchState', '$attentionState')))
+             OR (d.owner IS ? AND d.state NOT IN ('$scratchState', '$attentionState', '$conflictState')))
     ''', [_owner]);
     return (result.first['c'] as int?) ?? 0;
   }
@@ -911,10 +944,84 @@ class OutboxDatabase {
   Future<int> countNeedsAttention() async {
     final db = await _database;
     final result = await db.rawQuery(
-      'SELECT COUNT(*) AS c FROM drafts WHERE owner IS ? AND state = ?',
-      [_owner, attentionState],
+      'SELECT COUNT(*) AS c FROM drafts WHERE owner IS ? AND state IN (?, ?)',
+      [_owner, attentionState, conflictState],
     );
     return (result.first['c'] as int?) ?? 0;
+  }
+
+  // ---- conflict bookkeeping
+
+  /// Records the server's `modified` stamp the draft is now in step with.
+  Future<void> setDraftBaseModified(String localId, String? modified) async {
+    if (modified == null || modified.isEmpty) return;
+    final db = await _database;
+    await db.update(
+      'drafts',
+      {'base_modified': modified},
+      where: 'local_id = ?',
+      whereArgs: [localId],
+    );
+  }
+
+  /// Marks the draft's queued `save` as "overwrite whatever the server has"
+  /// — the user chose to keep their version after a conflict — and puts
+  /// it back in line.
+  Future<void> keepMineAfterConflict(String localId) async {
+    final db = await _database;
+    await db.transaction((txn) async {
+      final saves = await txn.query(
+        'outbox',
+        where: "kind = 'save' AND draft_local_id = ?",
+        whereArgs: [localId],
+      );
+      if (saves.isEmpty) {
+        await txn.insert('outbox', {
+          'kind': 'save',
+          'draft_local_id': localId,
+          'payload_json': jsonEncode({'force': true}),
+          'created_at': DateTime.now().millisecondsSinceEpoch,
+          'attempts': 0,
+          'last_error': null,
+        });
+      } else {
+        for (final job in saves) {
+          final payload = Map<String, dynamic>.from(_uploadPayload(job))
+            ..['force'] = true;
+          await txn.update(
+            'outbox',
+            {'payload_json': jsonEncode(payload)},
+            where: 'id = ?',
+            whereArgs: [job['id']],
+          );
+        }
+      }
+      await _reviveIn(txn, localId);
+    });
+  }
+
+  // ---- sync lease (one draining isolate at a time)
+
+  /// Takes, or renews, the right to drain the outbox for [ttl]. False when
+  /// another isolate holds an unexpired lease.
+  Future<bool> acquireSyncLease(String holder, Duration ttl) async {
+    final db = await _database;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final changed = await db.rawUpdate(
+      'UPDATE sync_lease SET holder = ?, expires_at = ? '
+      'WHERE id = 1 AND (holder IS NULL OR holder = ? OR expires_at < ?)',
+      [holder, now + ttl.inMilliseconds, holder, now],
+    );
+    return changed == 1;
+  }
+
+  Future<void> releaseSyncLease(String holder) async {
+    final db = await _database;
+    await db.rawUpdate(
+      'UPDATE sync_lease SET holder = NULL, expires_at = 0 '
+      'WHERE id = 1 AND holder = ?',
+      [holder],
+    );
   }
 
   // ---- generic JSON cache (form payloads, and last-seen list/detail
