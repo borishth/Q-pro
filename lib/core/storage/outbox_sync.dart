@@ -10,6 +10,7 @@ import '../network/file_upload.dart';
 import '../network/file_urls.dart';
 import '../network/infrive_api.dart';
 import '../services/connectivity_service.dart';
+import 'attachment_store.dart';
 import 'outbox_db.dart';
 
 /// What the outbox is doing right now, so the banner can say something
@@ -52,7 +53,9 @@ enum _JobOutcome {
 /// online: `save`, `upload` and `submit` jobs against a draft always run
 /// in that order, oldest first. A transient error (network, server 5xx)
 /// retries with backoff; a 401 pauses the whole queue until the next
-/// sign-in; a 403/417 marks just that draft `attention` and moves on.
+/// sign-in; a 403/417 marks just that job failed and its draft `attention`
+/// and moves on. Nothing of that draft is deleted: its other jobs wait
+/// until the user retries or edits it, so a retry sends what was asked.
 ///
 /// Within one drain pass, a job that can't make progress yet (backoff, or
 /// waiting on an earlier job for the same draft) is set aside so jobs for
@@ -247,9 +250,14 @@ class OutboxSync {
     final attempts = job['attempts'] as int;
 
     final draft = await _db.getDraft(draftLocalId);
-    if (draft == null || draft['state'] == 'attention') {
+    if (draft == null) {
       await _db.deleteJob(id);
       return _JobOutcome.handled;
+    }
+    // Stopped on something the user has to see to. Its jobs stay exactly
+    // as they are until a retry or an edit puts the draft back in line.
+    if (draft['state'] == OutboxDatabase.attentionState) {
+      return _JobOutcome.blocked;
     }
 
     activeJobId.value = id;
@@ -272,6 +280,9 @@ class OutboxSync {
                   form: draft['form'] as String,
                   stage: draft['stage'] as String?,
                   answers: answers,
+                  // Lets the server hand back the submission it already
+                  // made if a previous attempt's reply was lost.
+                  clientUuid: draft['client_uuid'] as String?,
                 ))
                     .name;
             if (existingResult == null) {
@@ -298,7 +309,7 @@ class OutboxSync {
               jsonDecode(job['payload_json'] as String) as Map<String, dynamic>;
           final questionId = payload['questionId'] as String;
           final path = payload['path'] as String;
-          final file = File(path);
+          final file = File(AttachmentStore.instance.resolve(path));
 
           final existingUrl = job['result'] as String?;
           String url;
@@ -308,16 +319,26 @@ class OutboxSync {
             url = existingUrl;
           } else {
             if (!await file.exists()) {
-              // Local file is gone (e.g. OS reclaimed cache); nothing to
-              // retry — drop the job and leave the answer as it was.
-              await _db.deleteJob(id);
-              if (!await _db.hasPendingJobs(draftLocalId)) {
-                await _db.markDraftSynced(draftLocalId);
-              }
+              // The file is gone from the phone. Sending the rest as if
+              // nothing happened would quietly lose it, so stop the draft
+              // and say so: the user can retake it, or remove it.
+              const reason =
+                  'An attached photo or file is missing from this phone. '
+                  'Open the draft to add it again or remove it.';
+              await _db.markJobFailed(id, reason);
+              await _db.setDraftState(
+                draftLocalId,
+                OutboxDatabase.attentionState,
+                error: reason,
+              );
               return _JobOutcome.handled;
             }
 
-            url = await _upload(file, submission: serverName);
+            url = await _upload(
+              file,
+              submission: serverName,
+              clientFileId: payload['fileId'] as String?,
+            );
             await _db.setJobResult(id, url);
           }
 
@@ -389,12 +410,13 @@ class OutboxSync {
       if (error is AuthException ||
           error is ValidationException ||
           _isRefusal(code)) {
+        final reason = describeError(error);
+        await _db.markJobFailed(id, reason);
         await _db.setDraftState(
           draftLocalId,
-          'attention',
-          error: describeError(error),
+          OutboxDatabase.attentionState,
+          error: reason,
         );
-        await _db.deleteJob(id);
         return _JobOutcome.handled;
       }
       // No connection, a timeout, or the server failing (5xx, 408, 429):

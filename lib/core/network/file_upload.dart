@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart' show NetworkException;
+
 import 'package:http/http.dart' as http;
 
+import 'infrive_api.dart';
 import 'session.dart';
 
 /// Uploads one attachment, returning its `file_url`. Injected into
@@ -10,6 +14,7 @@ import 'session.dart';
 typedef AttachmentUploader = Future<String> Function(
   File file, {
   required String submission,
+  String? clientFileId,
 });
 
 /// Uploads [file] as an attachment of [submission] and returns its
@@ -27,6 +32,7 @@ typedef AttachmentUploader = Future<String> Function(
 Future<String> uploadAttachment(
   File file, {
   required String submission,
+  String? clientFileId,
 }) async {
   final base = sdk.baseUrl.endsWith('/')
       ? sdk.baseUrl.substring(0, sdk.baseUrl.length - 1)
@@ -44,8 +50,25 @@ Future<String> uploadAttachment(
     ..fields['doctype'] = 'Form Submission'
     ..fields['docname'] = submission
     ..files.add(await http.MultipartFile.fromPath('file', file.path));
+  if (InfriveApi.sendRequestIds && clientFileId != null) {
+    request.fields['client_file_id'] = clientFileId;
+  }
 
-  final response = await http.Response.fromStream(await request.send());
+  // A minute, plus time for the file itself at a slow ~100 KB/s.
+  final size = await file.length();
+  final limit = Duration(seconds: 60 + size ~/ (100 * 1024));
+  final http.Response response;
+  try {
+    response = await http.Response.fromStream(
+      await request.send().timeout(limit),
+    ).timeout(limit);
+  } on TimeoutException {
+    throw NetworkException('The upload took too long');
+  } on SocketException {
+    throw NetworkException('No internet connection');
+  } on http.ClientException catch (e) {
+    throw NetworkException('Upload failed: ${e.message}');
+  }
   if (response.statusCode < 200 || response.statusCode >= 300) {
     throw UploadRejected(
       response.statusCode,

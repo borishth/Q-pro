@@ -1,7 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
+
+import '../utils/ids.dart';
+import 'attachment_store.dart';
 
 /// Local SQLite outbox for offline writes (Flutter API Guide section 10).
 /// The Frappe mobile SDK's own sync targets doctypes; Infrive's API is
@@ -27,7 +31,28 @@ class OutboxDatabase {
   /// Reopening one can't submit again; the form screen says so.
   static const syncedState = 'synced';
 
+  /// `drafts.state` of a draft the server refused (or whose file is gone).
+  /// Its queued jobs wait, untouched, until the user retries or edits it.
+  static const attentionState = 'attention';
+
+  /// `outbox.status` of a job still to be tried.
+  static const pendingStatus = 'pending';
+
+  /// `outbox.status` of a job the server refused, or that can't run (its
+  /// file is missing). Kept — not deleted — so a retry can send exactly
+  /// what was asked for in the first place.
+  static const failedStatus = 'failed';
+
+  static const schemaVersion = 6;
+
   Database? _db;
+
+  /// Who is signed in: drafts are kept per user, and only theirs are shown
+  /// or sent. Null while signed out, which hides everyone's. Rows written
+  /// before drafts had an owner are null too, and are handed to the first
+  /// user to sign in afterwards ([setOwner]).
+  String? _owner;
+  String? get currentOwner => _owner;
 
   Future<Database> get _database async => _db ??= await _open();
 
@@ -35,7 +60,7 @@ class OutboxDatabase {
     final path = await getDatabasesPath();
     return openDatabase(
       '$path/q_pro_outbox.db',
-      version: 5,
+      version: schemaVersion,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -75,6 +100,23 @@ class OutboxDatabase {
         fetched_at INTEGER NOT NULL
       )
     ''');
+    await _upgradeTo6(db);
+  }
+
+  /// Owner and client id on drafts, a status on jobs, and the indexes the
+  /// per-user queries lean on.
+  static Future<void> _upgradeTo6(Database db) async {
+    await db.execute('ALTER TABLE drafts ADD COLUMN owner TEXT');
+    await db.execute('ALTER TABLE drafts ADD COLUMN client_uuid TEXT');
+    await db.execute(
+      "ALTER TABLE outbox ADD COLUMN status TEXT NOT NULL DEFAULT '$pendingStatus'",
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_outbox_draft ON outbox(draft_local_id, status)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_drafts_owner_state ON drafts(owner, state)',
+    );
   }
 
   static Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -90,6 +132,9 @@ class OutboxDatabase {
     if (oldVersion < 5) {
       await db.execute('ALTER TABLE drafts ADD COLUMN skipped_json TEXT');
     }
+    if (oldVersion < 6) {
+      await _upgradeTo6(db);
+    }
   }
 
   /// Opens a database with this class's exact schema via [factory] at
@@ -104,7 +149,7 @@ class OutboxDatabase {
     return factory.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 5,
+        version: schemaVersion,
         onCreate: _onCreate,
         onUpgrade: _onUpgrade,
       ),
@@ -116,6 +161,45 @@ class OutboxDatabase {
   @visibleForTesting
   void setDatabaseForTesting(Database? db) {
     _db = db;
+    _owner = null;
+  }
+
+  // ---- owner
+
+  /// Normalised so the same person signing in by username or by email,
+  /// with stray case or spaces, still finds their own drafts.
+  static String? _normaliseOwner(String? owner) {
+    final o = owner?.trim().toLowerCase();
+    return o == null || o.isEmpty ? null : o;
+  }
+
+  /// Sets who is signed in ([owner] is the session's user id; null signs
+  /// everyone out of the queue). Drafts from before drafts had an owner
+  /// are claimed by this user, and any draft still without a client id
+  /// gets one.
+  Future<void> setOwner(String? owner) async {
+    _owner = _normaliseOwner(owner);
+    final db = await _database;
+    if (_owner != null) {
+      await db.update(
+        'drafts',
+        {'owner': _owner},
+        where: 'owner IS NULL',
+      );
+    }
+    final missing = await db.query(
+      'drafts',
+      columns: ['local_id'],
+      where: 'client_uuid IS NULL',
+    );
+    for (final row in missing) {
+      await db.update(
+        'drafts',
+        {'client_uuid': newClientId()},
+        where: 'local_id = ?',
+        whereArgs: [row['local_id']],
+      );
+    }
   }
 
   // ---- drafts
@@ -144,6 +228,8 @@ class OutboxDatabase {
       'updated_at': DateTime.now().millisecondsSinceEpoch,
       'synced_at': null,
       'skipped_json': null,
+      'owner': _owner,
+      'client_uuid': newClientId(),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
@@ -154,9 +240,9 @@ class OutboxDatabase {
     final rows = await db.query(
       'drafts',
       where: stage == null
-          ? 'state = ? AND form = ? AND stage IS NULL'
-          : 'state = ? AND form = ? AND stage = ?',
-      whereArgs: [scratchState, form, ?stage],
+          ? 'owner IS ? AND state = ? AND form = ? AND stage IS NULL'
+          : 'owner IS ? AND state = ? AND form = ? AND stage = ?',
+      whereArgs: [_owner, scratchState, form, ?stage],
       orderBy: 'updated_at DESC',
       limit: 1,
     );
@@ -173,8 +259,8 @@ class OutboxDatabase {
     final db = await _database;
     final rows = await db.query(
       'drafts',
-      where: 'server_name = ? AND state != ? AND state != ?',
-      whereArgs: [serverName, syncedState, scratchState],
+      where: 'owner IS ? AND server_name = ? AND state != ? AND state != ?',
+      whereArgs: [_owner, serverName, syncedState, scratchState],
       orderBy: 'updated_at DESC',
       limit: 1,
     );
@@ -273,13 +359,13 @@ class OutboxDatabase {
     final db = await _database;
     return db.rawQuery('''
       SELECT DISTINCT d.* FROM drafts d
-      WHERE d.state != '$scratchState'
-        AND (d.state = 'attention'
+      WHERE d.owner IS ? AND d.state != '$scratchState'
+        AND (d.state = '$attentionState'
          OR d.server_name IS NULL
          OR d.synced_at IS NOT NULL
          OR EXISTS (SELECT 1 FROM outbox o WHERE o.draft_local_id = d.local_id))
       ORDER BY d.updated_at DESC
-    ''');
+    ''', [_owner]);
   }
 
   /// Stamps a draft as finished syncing: the outbox has drained its last
@@ -320,37 +406,77 @@ class OutboxDatabase {
     final db = await _database;
     return db.rawDelete('''
       DELETE FROM drafts
-      WHERE synced_at IS NOT NULL
+      WHERE owner IS ? AND synced_at IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.draft_local_id = local_id)
-    ''');
+    ''', [_owner]);
   }
 
   /// Clears a draft's `attention` error and re-queues a `save` so it's
   /// tried again (e.g. after a transient validation problem was fixed
   /// server-side, or the user just wants another attempt).
+  ///
+  /// The jobs the draft already had — its save, each upload, its submit —
+  /// are what get tried again, in their original order. A `save` is only
+  /// invented when nothing at all is queued (a draft that ended up in
+  /// attention before failed jobs were kept).
   Future<void> retryDraft(String localId) async {
     final draft = await getDraft(localId);
     if (draft == null) return;
-    await setDraftState(
-      localId,
-      draft['server_name'] == null ? 'local' : 'syncing',
-    );
-    await enqueueIfAbsent('save', localId);
+    await reviveDraft(localId);
+    if (!await hasPendingJobs(localId)) {
+      await enqueueIfAbsent('save', localId);
+    }
   }
 
-  /// Permanently discards a draft and any jobs still queued against it —
-  /// does not delete anything already synced to the server.
+  /// Takes a draft out of attention and puts every failed job of its back
+  /// in line with a clean slate. What the user tapping Retry, Save Draft
+  /// or Submit means: try all of it again.
+  Future<void> reviveDraft(String localId) async {
+    final db = await _database;
+    await db.transaction((txn) => _reviveIn(txn, localId));
+  }
+
+  static Future<void> _reviveIn(DatabaseExecutor db, String localId) async {
+    await db.update(
+      'outbox',
+      {'status': pendingStatus, 'attempts': 0, 'last_error': null},
+      where: 'draft_local_id = ? AND status = ?',
+      whereArgs: [localId, failedStatus],
+    );
+    final rows = await db.query(
+      'drafts',
+      columns: ['state', 'server_name'],
+      where: 'local_id = ?',
+      whereArgs: [localId],
+    );
+    if (rows.isEmpty || rows.first['state'] != attentionState) return;
+    await db.update(
+      'drafts',
+      {
+        'state': rows.first['server_name'] == null ? 'local' : 'syncing',
+        'error': null,
+      },
+      where: 'local_id = ?',
+      whereArgs: [localId],
+    );
+  }
+
+  /// Permanently discards a draft, any jobs still queued against it and
+  /// the files kept for them — does not delete anything already synced to
+  /// the server.
   Future<void> deleteDraftAndJobs(String localId) async {
     final db = await _database;
     await db.delete('outbox', where: 'draft_local_id = ?', whereArgs: [localId]);
     await db.delete('drafts', where: 'local_id = ?', whereArgs: [localId]);
+    await AttachmentStore.instance.deleteForDraft(localId);
   }
 
   // ---- outbox
 
   /// Queues [kind] (`save` or `submit`) for [draftLocalId] unless a job of
   /// that kind is already pending for it, so repeated edits don't pile up
-  /// duplicate jobs. [payload] rides along for the few jobs that need more
+  /// duplicate jobs. One that failed is put back in line instead (with
+  /// [payload], when given, replacing what it carried). [payload] rides along for the few jobs that need more
   /// than the draft itself — a `submit`'s comment, say — and is read back
   /// when the queue runs the job, long after the screen that queued it.
   Future<void> enqueueIfAbsent(
@@ -364,7 +490,25 @@ class OutboxDatabase {
       where: 'kind = ? AND draft_local_id = ?',
       whereArgs: [kind, draftLocalId],
     );
-    if (existing.isNotEmpty) return;
+    if (existing.isNotEmpty) {
+      for (final job in existing) {
+        if (job['status'] != failedStatus) continue;
+        await db.update(
+          'outbox',
+          {
+            'status': pendingStatus,
+            'attempts': 0,
+            'last_error': null,
+            if (payload != null)
+              'payload_json': payload.isEmpty ? null : jsonEncode(payload),
+          },
+          where: 'id = ?',
+          whereArgs: [job['id']],
+        );
+      }
+      await _clearSyncedMark(db, draftLocalId);
+      return;
+    }
     await db.insert('outbox', {
       'kind': kind,
       'draft_local_id': draftLocalId,
@@ -386,6 +530,9 @@ class OutboxDatabase {
   Future<void> enqueueSaveAheadOfUploads(String draftLocalId) async {
     final db = await _database;
     await db.transaction((txn) async {
+      // Saving again is the user trying again: anything that failed for
+      // this draft goes back in line with it.
+      await _reviveIn(txn, draftLocalId);
       final hasSave = (await txn.query(
         'outbox',
         where: "kind = 'save' AND draft_local_id = ?",
@@ -437,7 +584,11 @@ class OutboxDatabase {
     await db.insert('outbox', {
       'kind': 'upload',
       'draft_local_id': draftLocalId,
-      'payload_json': jsonEncode({'questionId': questionId, 'path': path}),
+      'payload_json': jsonEncode({
+        'questionId': questionId,
+        'path': AttachmentStore.instance.toStored(path),
+        'fileId': newClientId(),
+      }),
       'created_at': DateTime.now().millisecondsSinceEpoch,
       'attempts': 0,
       'last_error': null,
@@ -456,11 +607,12 @@ class OutboxDatabase {
     final rows = await db.rawQuery('''
       SELECT d.local_id, d.form, d.stage, d.state, d.answers_json
       FROM drafts d
-      WHERE d.state != '$syncedState'
+      WHERE d.owner IS ? AND d.state != '$syncedState'
         AND NOT EXISTS (SELECT 1 FROM outbox o
-                        WHERE o.draft_local_id = d.local_id AND o.kind = 'submit')
+                        WHERE o.draft_local_id = d.local_id AND o.kind = 'submit'
+                          AND o.status = '$pendingStatus')
       ORDER BY d.updated_at DESC
-    ''');
+    ''', [_owner]);
     final result = <String, String>{};
     for (final row in rows) {
       final answers = (row['answers_json'] as String?)?.trim() ?? '';
@@ -485,9 +637,10 @@ class OutboxDatabase {
     String path,
   ) async {
     final db = await _database;
+    final stored = AttachmentStore.instance.toStored(path);
     for (final row in await _uploadRows(db, draftLocalId)) {
       final payload = _uploadPayload(row);
-      if (payload['questionId'] == questionId && payload['path'] == path) {
+      if (payload['questionId'] == questionId && payload['path'] == stored) {
         await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
       }
     }
@@ -496,7 +649,8 @@ class OutboxDatabase {
       'draft_local_id': draftLocalId,
       'payload_json': jsonEncode({
         'questionId': questionId,
-        'path': path,
+        'path': stored,
+        'fileId': newClientId(),
         'append': true,
       }),
       'created_at': DateTime.now().millisecondsSinceEpoch,
@@ -519,7 +673,11 @@ class OutboxDatabase {
     for (final row in await _uploadRows(db, draftLocalId)) {
       final payload = _uploadPayload(row);
       if (payload['questionId'] != questionId) continue;
-      if (path != null && payload['path'] != path) continue;
+      if (path != null &&
+          payload['path'] != path &&
+          payload['path'] != AttachmentStore.instance.toStored(path)) {
+        continue;
+      }
       await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
     }
   }
@@ -536,7 +694,7 @@ class OutboxDatabase {
       final questionId = payload['questionId'];
       final path = payload['path'];
       if (questionId is String && path is String) {
-        result.putIfAbsent(questionId, () => []).add(path);
+        result.putIfAbsent(questionId, () => []).add(AttachmentStore.instance.resolve(path));
       }
     }
     return result;
@@ -572,9 +730,74 @@ class OutboxDatabase {
     return decoded is Map<String, dynamic> ? decoded : const {};
   }
 
+  /// Jobs the queue should try now, oldest first: the signed-in user's,
+  /// still pending, on a draft that isn't waiting on the user. A job whose
+  /// draft is gone is included so the queue can clear it away.
   Future<List<Map<String, dynamic>>> pendingJobs() async {
     final db = await _database;
-    return db.query('outbox', orderBy: 'id ASC');
+    return db.rawQuery('''
+      SELECT o.* FROM outbox o
+      LEFT JOIN drafts d ON d.local_id = o.draft_local_id
+      WHERE o.status = '$pendingStatus'
+        AND (d.local_id IS NULL
+             OR (d.owner IS ? AND d.state != '$attentionState'))
+      ORDER BY o.id ASC
+    ''', [_owner]);
+  }
+
+  /// Sets job [id] aside as failed with the reason, leaving it — and every
+  /// other job of its draft — in place for a retry.
+  Future<void> markJobFailed(int id, String error) async {
+    final db = await _database;
+    await db.update(
+      'outbox',
+      {'status': failedStatus, 'last_error': error},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  /// Rewrites the file path an `upload` job carries — for moving a file an
+  /// older version of the app left in a temp folder into the store.
+  Future<void> updateUploadPath(int id, String path) async {
+    final db = await _database;
+    final rows = await db.query('outbox', where: 'id = ?', whereArgs: [id]);
+    if (rows.isEmpty) return;
+    final payload = Map<String, dynamic>.from(_uploadPayload(rows.first));
+    payload['path'] = AttachmentStore.instance.toStored(path);
+    await db.update(
+      'outbox',
+      {'payload_json': jsonEncode(payload)},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  /// Every `upload` job on the device, whoever it belongs to.
+  Future<List<Map<String, dynamic>>> allUploadJobs() async {
+    final db = await _database;
+    return db.query('outbox', where: "kind = 'upload'", orderBy: 'id ASC');
+  }
+
+  /// Moves files that older versions of the app queued straight from a
+  /// temp folder into the attachment store, before the OS clears them.
+  /// Run once at startup; a file already gone is left for the queue to
+  /// report. Never throws: startup must not fail over this.
+  Future<void> adoptTempUploadFiles() async {
+    final store = AttachmentStore.instance;
+    try {
+      for (final job in await allUploadJobs()) {
+        final path = _uploadPayload(job)['path'];
+        if (path is! String || !store.isTemp(path)) continue;
+        final file = File(path);
+        if (!await file.exists()) continue;
+        final adopted = await store.adopt(
+          file,
+          draftLocalId: job['draft_local_id'] as String,
+        );
+        await updateUploadPath(job['id'] as int, adopted.path);
+      }
+    } catch (_) {}
   }
 
   /// questionId -> local file path for every not-yet-processed `upload`
@@ -592,7 +815,9 @@ class OutboxDatabase {
       final payloadJson = row['payload_json'] as String?;
       if (payloadJson == null) continue;
       final payload = jsonDecode(payloadJson) as Map<String, dynamic>;
-      result[payload['questionId'] as String] = payload['path'] as String;
+      result[payload['questionId'] as String] = AttachmentStore.instance.resolve(
+        payload['path'] as String,
+      );
     }
     return result;
   }
@@ -666,13 +891,29 @@ class OutboxDatabase {
     );
   }
 
+  /// Jobs still on their way: the signed-in user's, pending, on a draft
+  /// that is neither an unsaved fill nor waiting on the user. Drafts in
+  /// attention are counted by [countNeedsAttention] instead, so the banner
+  /// never claims to be retrying work that is really stopped.
   Future<int> countPending() async {
     final db = await _database;
     final result = await db.rawQuery('''
       SELECT COUNT(*) AS c FROM outbox o
       LEFT JOIN drafts d ON d.local_id = o.draft_local_id
-      WHERE d.state IS NULL OR d.state != '$scratchState'
-    ''');
+      WHERE o.status = '$pendingStatus'
+        AND (d.local_id IS NULL
+             OR (d.owner IS ? AND d.state NOT IN ('$scratchState', '$attentionState')))
+    ''', [_owner]);
+    return (result.first['c'] as int?) ?? 0;
+  }
+
+  /// The signed-in user's drafts that are stopped and waiting on them.
+  Future<int> countNeedsAttention() async {
+    final db = await _database;
+    final result = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM drafts WHERE owner IS ? AND state = ?',
+      [_owner, attentionState],
+    );
     return (result.first['c'] as int?) ?? 0;
   }
 

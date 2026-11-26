@@ -17,6 +17,7 @@ import '../../../core/widgets/attachment_view.dart';
 import '../../../core/services/connectivity_service.dart';
 import '../../../core/services/geo_stamp_service.dart';
 import '../../../core/services/photo_stamper.dart';
+import '../../../core/storage/attachment_store.dart';
 import '../../../core/storage/outbox_db.dart';
 import '../../../core/storage/outbox_sync.dart';
 import '../../../core/theme/app_colors.dart';
@@ -503,10 +504,11 @@ class _FormFillPageState extends State<FormFillPage> {
   }
 
   /// Reopens a draft the Drafts screen listed (queued or `attention`) so
-  /// the user can change something before it's tried again. Clears any
-  /// `attention` state up front — resuming to edit is how the user
-  /// addresses whatever caused it — and restores both the saved answers
-  /// and any photo/signature/file still waiting to upload.
+  /// the user can change something before it's tried again. Restores both
+  /// the saved answers and any photo/signature/file still waiting to
+  /// upload. A draft in `attention` stays stopped while it's only being
+  /// looked at: Save Draft or Submit is what puts it, and every job that
+  /// failed, back in line ([OutboxDatabase.reviveDraft]).
   Future<void> _resumeDraft(String localId) async {
     final draft = await OutboxDatabase.instance.getDraft(localId);
     if (!mounted) return;
@@ -540,13 +542,6 @@ class _FormFillPageState extends State<FormFillPage> {
 
     // Already submitted: this is a look back at what was sent, not an edit.
     final submitted = draft['state'] == OutboxDatabase.syncedState;
-
-    if (draft['state'] == 'attention') {
-      await OutboxDatabase.instance.setDraftState(
-        localId,
-        draft['server_name'] == null ? 'local' : 'syncing',
-      );
-    }
 
     final savedAnswers =
         jsonDecode(draft['answers_json'] as String) as Map<String, dynamic>;
@@ -750,9 +745,16 @@ class _FormFillPageState extends State<FormFillPage> {
     }
   }
 
-  Future<void> _queuePhoto(Question question, File file) async {
+  Future<void> _queuePhoto(Question question, File picked) async {
     final current = submission;
     if (current == null) return;
+    // Into the app's own storage first: the picker's copy sits in a cache
+    // folder the OS may empty before the photo is ever sent.
+    final file = await AttachmentStore.instance.adopt(
+      picked,
+      draftLocalId: current.name,
+    );
+    if (!mounted) return;
     // Queue first, then show it: a background sync that runs in between
     // then sees the photo in the queue and in the list alike.
     await OutboxDatabase.instance.enqueuePhotoUpload(
@@ -1069,9 +1071,14 @@ class _FormFillPageState extends State<FormFillPage> {
     await uploadFileAnswer(question, file);
   }
 
-  Future<void> uploadFileAnswer(Question question, File file) async {
+  Future<void> uploadFileAnswer(Question question, File picked) async {
     final current = submission;
     if (current == null) return;
+    final file = await AttachmentStore.instance.adopt(
+      picked,
+      draftLocalId: current.name,
+    );
+    if (!mounted) return;
 
     // Picking is always local — only the actual upload needs the network
     // and a draft the server already knows about, so it's queued and waits
@@ -1091,14 +1098,19 @@ class _FormFillPageState extends State<FormFillPage> {
 
     setState(() => isSubmitting = true);
     await OutboxDatabase.instance.updateDraftAnswers(current.name, answers);
+    // Submitting again is trying again: out of attention, failed jobs
+    // back in line.
+    await OutboxDatabase.instance.reviveDraft(current.name);
 
-    // Straight to the server when there's a connection and no photo still
-    // waiting to upload, so a problem (a missing required answer, say)
+    // Straight to the server when there's a connection and nothing at all
+    // queued for this draft, so a problem (a missing required answer, say)
     // shows up right here. Otherwise it goes through the queue, which
-    // keeps the save -> upload -> submit order.
+    // keeps the save -> upload -> submit order — and never runs alongside
+    // a direct call for the same draft.
     if (isOnline.value &&
         pendingUploadPaths.isEmpty &&
-        pendingPhotoPaths.isEmpty) {
+        pendingPhotoPaths.isEmpty &&
+        !await OutboxDatabase.instance.hasPendingJobs(current.name)) {
       try {
         final serverName = await _saveToServer(current.name);
         await infrive.submit(
@@ -1162,6 +1174,7 @@ class _FormFillPageState extends State<FormFillPage> {
       stage: draft['stage'] as String?,
       submission: existing,
       answers: answers,
+      clientUuid: draft['client_uuid'] as String?,
     );
     if (existing == null) {
       await OutboxDatabase.instance.setDraftServerName(localId, saved.name);
@@ -1186,11 +1199,13 @@ class _FormFillPageState extends State<FormFillPage> {
 
     setState(() => isSavingDraft = true);
     await OutboxDatabase.instance.updateDraftAnswers(current.name, answers);
+    await OutboxDatabase.instance.reviveDraft(current.name);
 
     // Same split as submit: direct when it can be, queued otherwise.
     if (isOnline.value &&
         pendingUploadPaths.isEmpty &&
-        pendingPhotoPaths.isEmpty) {
+        pendingPhotoPaths.isEmpty &&
+        !await OutboxDatabase.instance.hasPendingJobs(current.name)) {
       try {
         await _saveToServer(current.name);
 

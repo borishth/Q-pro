@@ -56,6 +56,7 @@ class FakeInfriveApi extends InfriveApi {
     Map<String, dynamic>? answers,
     String? remarks,
     String? parentSubmission,
+    String? clientUuid,
   }) async {
     saveCallCount++;
     if (_saveQueue.isEmpty) {
@@ -103,7 +104,7 @@ void main() {
     OutboxSync.resetForTesting();
     OutboxSync.init(
       api,
-      upload: (file, {required String submission}) async {
+      upload: (file, {required String submission, String? clientFileId}) async {
         uploadedFor.add(submission);
         return '/api/method/infrive_app.api.files.download'
             '?file=abc&filename=${file.uri.pathSegments.last}';
@@ -378,15 +379,19 @@ void main() {
       await OutboxSync.instance.drainForTesting();
 
       expect(api.saveCallCount, 1,
-          reason: 'the attention draft is dropped, not sent');
-      expect(await OutboxDatabase.instance.jobsForDraft('local-1'), isEmpty);
+          reason: 'the attention draft is held back, not sent');
+      expect(
+        (await OutboxDatabase.instance.jobsForDraft('local-1')).single['kind'],
+        'save',
+        reason: 'its job waits for the user rather than being thrown away',
+      );
       final moved = await OutboxDatabase.instance.getDraft('local-2');
       expect(moved!['server_name'], 'SUB-00002');
     });
   });
 
   group('a photo whose local file is gone', () {
-    test('is dropped rather than retried forever, and the draft still settles',
+    test('stops the draft with a reason rather than being silently dropped',
         () async {
       await OutboxDatabase.instance.insertDraft(
         localId: 'local-1',
@@ -404,16 +409,19 @@ void main() {
 
       expect(uploadedFor, isEmpty,
           reason: 'there is no file to send — do not call the uploader');
-      expect(
-        await OutboxDatabase.instance.jobsForDraft('local-1'),
-        isEmpty,
-        reason: 'an unsendable job must leave the queue, not retry forever',
-      );
+      final jobs = await OutboxDatabase.instance.jobsForDraft('local-1');
+      expect(jobs.single['status'], OutboxDatabase.failedStatus,
+          reason: 'set aside, not retried forever — and not thrown away');
       final draft = await OutboxDatabase.instance.getDraft('local-1');
-      expect(draft!['synced_at'], isNotNull,
-          reason: 'the queue drained, so the draft reads as done');
+      expect(draft!['state'], OutboxDatabase.attentionState,
+          reason: 'a lost photo is something the user must hear about');
+      expect(draft['synced_at'], isNull,
+          reason: 'never reported as done while a photo is missing');
+      expect(draft['error'], contains('missing'));
       expect(draft['answers_json'], contains('answered'),
           reason: 'the other answers are left exactly as they were');
+      expect(OutboxSync.instance.status.value, SyncStatus.idle,
+          reason: 'nothing left the queue could do on its own');
     });
   });
 

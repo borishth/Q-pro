@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
 
 import '../../features/auth/models/me.dart';
@@ -21,6 +23,24 @@ class InfriveApi {
   final FrappeClient _client;
   static const _prefix = 'infrive_app.api.';
 
+  /// How long a call may take before it's treated as a lost connection.
+  /// The SDK sets no limit of its own, so on a captive Wi-Fi or a signal
+  /// that comes and goes a request could otherwise hang for minutes.
+  /// Writes get longer: the server may be doing real work.
+  static const readTimeout = Duration(seconds: 20);
+  static const writeTimeout = Duration(seconds: 30);
+
+  /// Whether saves and uploads carry the device's request ids
+  /// (`client_uuid`, `client_file_id`) so the server can recognise a retry
+  /// of something it already did. **Off until the backend accepts them**:
+  /// Frappe refuses a call with an argument its method doesn't declare,
+  /// so turning this on early would break every save. The ids are created
+  /// and stored either way.
+  static const sendRequestIds = bool.fromEnvironment(
+    'SEND_REQUEST_IDS',
+    defaultValue: false,
+  );
+
   Map<String, dynamic> _clean(Map<String, dynamic> args) =>
       {for (final e in args.entries) if (e.value != null) e.key: e.value};
 
@@ -29,11 +49,22 @@ class InfriveApi {
     Map<String, dynamic> args, {
     bool get = false,
   }) async {
-    final res = await _client.call(
-      '$_prefix$method',
-      args: _clean(args),
-      httpMethod: get ? 'GET' : 'POST',
-    );
+    final dynamic res;
+    try {
+      res = await _client
+          .call(
+            '$_prefix$method',
+            args: _clean(args),
+            httpMethod: get ? 'GET' : 'POST',
+          )
+          .timeout(get ? readTimeout : writeTimeout);
+    } on TimeoutException {
+      // Reported the same way as no connection, so every screen's offline
+      // fallback and the outbox's retry handle it. For a write this is
+      // ambiguous — the server may have done it — which the outbox's
+      // job `result` bookkeeping and the server's request ids cover.
+      throw NetworkException('The server took too long to respond');
+    }
     final body = res as Map<String, dynamic>;
     return body['message'] as T;
   }
@@ -184,6 +215,7 @@ class InfriveApi {
     Map<String, dynamic>? answers,
     String? remarks,
     String? parentSubmission,
+    String? clientUuid,
   }) async =>
       SubmissionDetail.fromJson(await _call('forms.save_submission', {
         'form': form,
@@ -192,6 +224,7 @@ class InfriveApi {
         'answers': answers,
         'remarks': remarks,
         'parent_submission': parentSubmission,
+        if (sendRequestIds) 'client_uuid': clientUuid,
       }));
 
   Future<SubmissionDetail> submit(

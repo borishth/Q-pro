@@ -5,6 +5,8 @@ import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
 import 'core/network/infrive_api.dart';
 import 'core/network/session.dart';
 import 'core/services/connectivity_service.dart';
+import 'core/storage/attachment_store.dart';
+import 'core/storage/outbox_db.dart';
 import 'core/storage/outbox_sync.dart';
 import 'core/theme/app_colors.dart';
 import 'core/theme/app_theme.dart';
@@ -37,8 +39,19 @@ Future<void> main() async {
       WidgetsBinding.instance.platformDispatcher.platformBrightness ==
           Brightness.dark;
   sdk = FrappeSDK(baseUrl: _baseUrl);
-  await sdk.initialize(true); // tries to restore a stored session
+  // Restore the stored session ourselves rather than `initialize(true)`:
+  // that also runs the SDK's own doctype/metadata sync before the first
+  // frame, which this app never uses and which, offline or on a weak
+  // signal, only delays startup.
+  await sdk.initialize();
+  await sdk.auth.restoreSession();
   infrive = InfriveApi(sdk.api);
+  await AttachmentStore.instance.init();
+  // Drafts belong to whoever is signed in; only theirs are shown or sent.
+  await OutboxDatabase.instance.setOwner(
+    sdk.isAuthenticated ? sdk.auth.currentUserInfo?.email : null,
+  );
+  await OutboxDatabase.instance.adoptTempUploadFiles();
   await initConnectivity();
   OutboxSync.init(infrive);
   OutboxSync.instance.start();

@@ -4,6 +4,7 @@ import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../../../core/network/app_errors.dart';
 import '../../../core/network/session.dart';
+import '../../../core/storage/outbox_db.dart';
 import '../../../core/storage/outbox_sync.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../welcome/presentation/welcome_page.dart';
@@ -92,6 +93,13 @@ class _LoginPageState extends State<LoginPage>
 
     try {
       final response = await sdk.auth.login(username, password);
+
+      // This user's drafts, and only theirs, are what the queue may send.
+      await OutboxDatabase.instance.setOwner(
+        sdk.auth.currentUserInfo?.email ??
+            response['user'] as String? ??
+            username,
+      );
 
       if (!mounted) return;
 

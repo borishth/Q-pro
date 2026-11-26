@@ -3,6 +3,7 @@ import 'package:frappe_mobile_sdk/frappe_mobile_sdk.dart';
 
 import '../../features/auth/presentation/login_page.dart';
 import '../storage/outbox_db.dart';
+import '../storage/outbox_sync.dart';
 import 'infrive_api.dart';
 
 /// Shared SDK instance: one FrappeSDK for the app's lifetime.
@@ -34,7 +35,8 @@ Future<void> performLogout(BuildContext context) async {
         title: const Text('Unsynced changes'),
         content: Text(
           'You have $pending change${pending == 1 ? '' : 's'} waiting to '
-          "sync. They'll stay queued and send next time you're online.",
+          "sync. They'll stay on this phone and send the next time you "
+          'sign in.',
         ),
         actions: [
           TextButton(
@@ -53,6 +55,10 @@ Future<void> performLogout(BuildContext context) async {
 
   await sdk.auth.logout();
   await OutboxDatabase.instance.clearReadCache();
+  // Nobody is signed in: no one's drafts are shown or sent until the next
+  // sign-in, which sets the owner again.
+  await OutboxDatabase.instance.setOwner(null);
+  await OutboxSync.instance.refreshPendingCount();
   if (!context.mounted) return;
   signOutToLogin(context);
 }

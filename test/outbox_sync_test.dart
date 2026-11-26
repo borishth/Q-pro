@@ -55,6 +55,7 @@ class FakeInfriveApi extends InfriveApi {
     Map<String, dynamic>? answers,
     String? remarks,
     String? parentSubmission,
+    String? clientUuid,
   }) async {
     saveCallCount++;
     saveSubmissionArg.add(submission);
@@ -210,7 +211,7 @@ void main() {
     expect(await OutboxDatabase.instance.jobsForDraft('local-1'), isEmpty);
   });
 
-  test('a validation error marks the draft attention and drops the job (no infinite retry)', () async {
+  test('a validation error marks the draft attention and sets the job aside as failed (no infinite retry)', () async {
     await OutboxDatabase.instance.insertDraft(
       localId: 'local-1',
       form: 'FORM-1',
@@ -226,7 +227,11 @@ void main() {
     final draft = await OutboxDatabase.instance.getDraft('local-1');
     expect(draft!['state'], 'attention');
     expect(draft['error'], contains('required field'));
-    expect(await OutboxDatabase.instance.jobsForDraft('local-1'), isEmpty);
+    final jobs = await OutboxDatabase.instance.jobsForDraft('local-1');
+    expect(jobs.single['status'], OutboxDatabase.failedStatus,
+        reason: 'kept so a retry sends what was asked, not deleted');
+    expect(await OutboxDatabase.instance.pendingJobs(), isEmpty,
+        reason: 'and not tried again on its own');
   });
 
   test('a 401 leaves the job queued untouched rather than treating it as a data problem', () async {
@@ -304,7 +309,7 @@ void main() {
     OutboxSync.resetForTesting();
     OutboxSync.init(
       api,
-      upload: (f, {required String submission}) async {
+      upload: (f, {required String submission, String? clientFileId}) async {
         gotSubmission = submission;
         return '/api/method/infrive_app.api.files.download?file=abc&filename=a.jpg';
       },
@@ -442,10 +447,9 @@ void main() {
           final draft = await OutboxDatabase.instance.getDraft('local-1');
           expect(draft!['state'], 'attention');
           expect(draft['error'], contains('Form not found'));
-          expect(
-            await OutboxDatabase.instance.jobsForDraft('local-1'),
-            isEmpty,
-          );
+          final jobs = await OutboxDatabase.instance.jobsForDraft('local-1');
+          expect(jobs.single['status'], OutboxDatabase.failedStatus);
+          expect(await OutboxDatabase.instance.pendingJobs(), isEmpty);
           expect(OutboxSync.instance.status.value, SyncStatus.idle);
         },
       );
@@ -489,7 +493,7 @@ void main() {
       OutboxSync.resetForTesting();
       OutboxSync.init(
         api,
-        upload: (f, {required String submission}) async => throw rejection,
+        upload: (f, {required String submission, String? clientFileId}) async => throw rejection,
       );
       await OutboxDatabase.instance.insertDraft(
         localId: 'local-1',
@@ -577,7 +581,7 @@ void main() {
       OutboxSync.resetForTesting();
       OutboxSync.init(
         api,
-        upload: (f, {required String submission}) async {
+        upload: (f, {required String submission, String? clientFileId}) async {
           during?.call(f);
           return urlFor(f);
         },
