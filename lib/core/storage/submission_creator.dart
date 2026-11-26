@@ -76,14 +76,16 @@ class SubmissionCreator {
         clientUuid: draft['client_uuid'] as String?,
       );
       await _db.setDraftServerName(localId, detail.name);
+      await _db.setServerSnapshot(localId, detail.answers);
       return (name: detail.name, detail: detail, reused: false);
     }
 
     if (draft['create_sent_at'] != null) {
-      final found = await findEarlierCreate(draft);
+      final found = await _findEarlier(draft);
       if (found != null) {
-        await _db.setDraftServerName(localId, found);
-        return (name: found, detail: null, reused: true);
+        await _db.setDraftServerName(localId, found.name);
+        await _db.setServerSnapshot(localId, found.answers);
+        return (name: found.name, detail: null, reused: true);
       }
     }
 
@@ -105,6 +107,9 @@ class SubmissionCreator {
       rethrow;
     }
     await _db.setDraftServerName(localId, detail.name);
+    // What the server holds now: the starting point for spotting someone
+    // else's changes later (ConflictGuard).
+    await _db.setServerSnapshot(localId, detail.answers);
     return (name: detail.name, detail: detail, reused: false);
   }
 
@@ -120,7 +125,12 @@ class SubmissionCreator {
   /// The submission an earlier, unanswered create for [draft] made, if the
   /// server shows exactly one that can only be it. Null when there is none
   /// or it can't be told apart. Throws if the server can't be reached.
-  Future<String?> findEarlierCreate(Map<String, dynamic> draft) async {
+  Future<String?> findEarlierCreate(Map<String, dynamic> draft) async =>
+      (await _findEarlier(draft))?.name;
+
+  Future<({String name, Map<String, dynamic> answers})?> _findEarlier(
+    Map<String, dynamic> draft,
+  ) async {
     final me = _db.currentOwner;
     final sentRaw = draft['create_sent_json'] as String?;
     if (me == null || sentRaw == null) return null;
@@ -147,10 +157,12 @@ class SubmissionCreator {
         if (!baseline.contains(row.name) && !taken.contains(row.name)) row,
     ].take(maxCandidates);
 
-    final matches = <String>[];
+    final matches = <({String name, Map<String, dynamic> answers})>[];
     for (final row in candidates) {
       final server = await _api.getSubmission(row.name);
-      if (normalizer.serverHas(sent, server.answers)) matches.add(row.name);
+      if (normalizer.serverHas(sent, server.answers)) {
+        matches.add((name: row.name, answers: server.answers));
+      }
     }
     return matches.length == 1 ? matches.single : null;
   }

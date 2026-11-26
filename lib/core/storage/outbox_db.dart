@@ -48,7 +48,7 @@ class OutboxDatabase {
   /// the user to keep their version or take the server's.
   static const conflictState = 'conflict';
 
-  static const schemaVersion = 10;
+  static const schemaVersion = 11;
 
   Database? _db;
 
@@ -114,6 +114,20 @@ class OutboxDatabase {
     await _upgradeTo8(db);
     await _upgradeTo9(db);
     await _upgradeTo10(db);
+    await _upgradeTo11(db);
+  }
+
+  /// Conflict detection by answers (the server's `modified` stamp doesn't
+  /// change when answers are edited, so it can't be used):
+  /// - `server_answers_json`: the server's answers as they were the last
+  ///   time this draft was in step with it — the common ancestor a change
+  ///   on either side is measured from.
+  /// - `conflict_json`: when a save found the same questions changed on
+  ///   the phone and on the server, differently — those questions and the
+  ///   server's answers to them, for the user to choose between.
+  static Future<void> _upgradeTo11(Database db) async {
+    await db.execute('ALTER TABLE drafts ADD COLUMN server_answers_json TEXT');
+    await db.execute('ALTER TABLE drafts ADD COLUMN conflict_json TEXT');
   }
 
   /// Bookkeeping for photo and file uploads, which the server can't spot
@@ -227,6 +241,9 @@ class OutboxDatabase {
     }
     if (oldVersion < 10) {
       await _upgradeTo10(db);
+    }
+    if (oldVersion < 11) {
+      await _upgradeTo11(db);
     }
   }
 
@@ -365,6 +382,112 @@ class OutboxDatabase {
     final rows =
         await db.query('drafts', where: 'local_id = ?', whereArgs: [localId]);
     return rows.isEmpty ? null : rows.first;
+  }
+
+  /// Writes only [changes] into the draft's answers, leaving every other
+  /// answer as the database has it. A null value is kept as an explicit
+  /// blank — the user cleared it, and the server must hear so.
+  Future<void> patchDraftAnswers(
+    String localId,
+    Map<String, Object?> changes,
+  ) async {
+    if (changes.isEmpty) return;
+    final db = await _database;
+    await db.transaction((txn) => _patchAnswersIn(txn, localId, changes));
+  }
+
+  static Future<void> _patchAnswersIn(
+    DatabaseExecutor db,
+    String localId,
+    Map<String, Object?> changes,
+  ) async {
+    final rows = await db.query(
+      'drafts',
+      columns: ['answers_json'],
+      where: 'local_id = ?',
+      whereArgs: [localId],
+    );
+    if (rows.isEmpty) return;
+    final raw = rows.first['answers_json'] as String?;
+    final answers = raw == null || raw.isEmpty
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    answers.addAll(changes);
+    await db.update(
+      'drafts',
+      {
+        'answers_json': jsonEncode(answers),
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      where: 'local_id = ?',
+      whereArgs: [localId],
+    );
+  }
+
+  /// Records the server's answers as the draft's common ancestor: they are
+  /// what the server holds right after a save, a create or an open.
+  Future<void> setServerSnapshot(
+    String localId,
+    Map<String, dynamic> serverAnswers,
+  ) async {
+    final db = await _database;
+    await db.update(
+      'drafts',
+      {'server_answers_json': jsonEncode(serverAnswers)},
+      where: 'local_id = ?',
+      whereArgs: [localId],
+    );
+  }
+
+  /// Records the questions in conflict and the server's answers to them.
+  Future<void> setConflict(String localId, Map<String, dynamic> theirs) async {
+    final db = await _database;
+    await db.update(
+      'drafts',
+      {'conflict_json': jsonEncode(theirs)},
+      where: 'local_id = ?',
+      whereArgs: [localId],
+    );
+  }
+
+  Future<void> clearConflict(String localId) async {
+    final db = await _database;
+    await db.update(
+      'drafts',
+      {'conflict_json': null},
+      where: 'local_id = ? AND conflict_json IS NOT NULL',
+      whereArgs: [localId],
+    );
+  }
+
+  /// After a conflict: takes the server's answers to the questions that
+  /// changed on both sides, keeps every other change made on the phone,
+  /// and puts the draft's jobs back in line.
+  Future<void> resolveConflictWithTheirs(String localId) async {
+    final db = await _database;
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'drafts',
+        columns: ['conflict_json'],
+        where: 'local_id = ?',
+        whereArgs: [localId],
+      );
+      final raw = rows.isEmpty ? null : rows.first['conflict_json'] as String?;
+      if (raw != null) {
+        await _patchAnswersIn(
+          txn,
+          localId,
+          Map<String, Object?>.from(jsonDecode(raw) as Map),
+        );
+      }
+      await txn.update(
+        'drafts',
+        {'conflict_json': null},
+        where: 'local_id = ?',
+        whereArgs: [localId],
+      );
+      await _reviveIn(txn, localId);
+    });
   }
 
   Future<void> updateDraftAnswers(
@@ -764,7 +887,9 @@ class OutboxDatabase {
   /// transaction, so a crash part-way can't leave the answers saved with
   /// the save queued but not the submit, or jobs queued under a fill the
   /// Drafts screen never lists:
-  /// - [answers] written to the draft;
+  /// - [answers] written to the draft (or [patch] applied to what it has:
+  ///   only the answers the user changed, so answers taken in from the
+  ///   server meanwhile aren't overwritten);
   /// - the draft taken out of attention and its failed jobs back in line;
   /// - a `save` queued, with its photos moved behind it;
   /// - with [submit], a `submit` queued (or a failed one revived) carrying
@@ -772,21 +897,25 @@ class OutboxDatabase {
   /// - a never-saved `scratch` fill made a real local draft.
   Future<void> queueDraft(
     String localId, {
-    required Map<String, dynamic> answers,
+    Map<String, dynamic>? answers,
+    Map<String, Object?>? patch,
     bool submit = false,
     Map<String, dynamic>? submitPayload,
   }) async {
     final db = await _database;
     await db.transaction((txn) async {
-      await txn.update(
-        'drafts',
-        {
-          'answers_json': jsonEncode(answers),
-          'updated_at': DateTime.now().millisecondsSinceEpoch,
-        },
-        where: 'local_id = ?',
-        whereArgs: [localId],
-      );
+      if (answers != null) {
+        await txn.update(
+          'drafts',
+          {
+            'answers_json': jsonEncode(answers),
+            'updated_at': DateTime.now().millisecondsSinceEpoch,
+          },
+          where: 'local_id = ?',
+          whereArgs: [localId],
+        );
+      }
+      if (patch != null) await _patchAnswersIn(txn, localId, patch);
       await _saveAheadOfUploadsIn(txn, localId);
       if (submit) {
         await _enqueueIfAbsentIn(txn, 'submit', localId, submitPayload);

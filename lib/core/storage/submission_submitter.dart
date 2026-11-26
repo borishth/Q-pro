@@ -50,10 +50,14 @@ class SubmissionSubmitter {
 
   static const editableStatuses = {'Draft', 'Rework Required'};
 
+  /// [prepare], when given, turns the server's current copy into the
+  /// answers to send — it's how a submit checks for someone else's change
+  /// to the same answers (ConflictGuard) without a second read.
   Future<SubmitOutcome> submit(
     Map<String, dynamic> draft, {
     required Map<String, dynamic> answers,
     String? comment,
+    Future<Map<String, dynamic>> Function(SubmissionDetail before)? prepare,
   }) async {
     final localId = draft['local_id'] as String;
     final name = draft['server_name'] as String;
@@ -70,6 +74,8 @@ class SubmissionSubmitter {
         "can't be submitted from this phone. Your copy here was not sent.",
       );
     }
+
+    if (prepare != null) answers = await prepare(before);
 
     await _db.markSubmitSent(localId, baseHistory: before.history.length);
     try {

@@ -130,16 +130,17 @@ class _DraftsPageState extends State<DraftsPage> {
     fetchDrafts();
   }
 
-  /// After a conflict: send this phone's version anyway, overwriting the
-  /// change someone else made on the server.
+  /// After a conflict: for the questions changed on both sides, send this
+  /// phone's answers anyway. Everything else is merged as usual.
   Future<void> keepMine(String localId) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Keep your version?'),
         content: const Text(
-          'Your answers will replace the ones someone else saved on the '
-          'server since you last synced.',
+          'For the questions changed on both sides, your answers will '
+          'replace the ones someone else saved on the server. Their other '
+          'changes are kept.',
         ),
         actions: [
           TextButton(
@@ -159,16 +160,18 @@ class _DraftsPageState extends State<DraftsPage> {
     fetchDrafts();
   }
 
-  /// After a conflict: drop this phone's version; the server's stays.
+  /// After a conflict: for the questions changed on both sides, take the
+  /// server's answers. The rest of this phone's changes are kept, and the
+  /// draft carries on — a queued submit included.
   Future<void> useTheirs(String localId) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Use the server version?'),
         content: const Text(
-          'Your unsent changes on this phone are removed. The version on '
-          'the server is kept, and you can open and edit it from the '
-          'project.',
+          'For the questions changed on both sides, the answers saved on '
+          'the server are kept and yours are dropped. Your other changes '
+          'still go through.',
         ),
         actions: [
           TextButton(
@@ -183,8 +186,8 @@ class _DraftsPageState extends State<DraftsPage> {
       ),
     );
     if (confirmed != true) return;
-    await OutboxDatabase.instance.deleteDraftAndJobs(localId);
-    await OutboxSync.instance.refreshPendingCount();
+    await OutboxDatabase.instance.resolveConflictWithTheirs(localId);
+    OutboxSync.instance.wake();
     fetchDrafts();
   }
 

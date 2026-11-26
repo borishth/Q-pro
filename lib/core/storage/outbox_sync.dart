@@ -14,6 +14,7 @@ import '../services/connectivity_service.dart';
 import '../utils/ids.dart';
 import 'attachment_store.dart';
 import 'outbox_db.dart';
+import 'conflict_guard.dart';
 import 'submission_creator.dart';
 import 'submission_submitter.dart';
 import 'upload_checker.dart';
@@ -89,7 +90,8 @@ class OutboxSync {
   OutboxSync._(this._api, this._upload)
     : _creator = SubmissionCreator(_api),
       _submitter = SubmissionSubmitter(_api),
-      _uploadChecker = UploadChecker(_api);
+      _uploadChecker = UploadChecker(_api),
+      _guard = ConflictGuard(_api);
 
   static OutboxSync? _instance;
   static OutboxSync get instance => _instance!;
@@ -119,6 +121,7 @@ class OutboxSync {
   final SubmissionCreator _creator;
   final SubmissionSubmitter _submitter;
   final UploadChecker _uploadChecker;
+  final ConflictGuard _guard;
   final _db = OutboxDatabase.instance;
   final ValueNotifier<int> pendingCount = ValueNotifier<int>(0);
 
@@ -406,20 +409,34 @@ class OutboxSync {
                   submission: created.name,
                   answers: answers,
                 );
+                await _db.setServerSnapshot(draftLocalId, response.answers);
               }
             }
           } else {
             // Updating an already-known submission. Safe to repeat; the
             // stamp it carries lets the server refuse to overwrite a newer
             // change someone else made (unless the user chose theirs).
+            // Read the server first: someone may have changed the same
+            // submission since this phone last synced. Their changes to
+            // questions not touched here are taken in; the same questions
+            // changed differently on both sides stop the save.
+            final server = await _api.getSubmission(serverName);
+            final toSend = await _guard.prepare(
+              draft,
+              answers,
+              server,
+              keepMine: jobPayload['force'] == true,
+            );
             response = await _api.saveSubmission(
               form: draft['form'] as String,
               stage: draft['stage'] as String?,
               submission: serverName,
-              answers: answers,
+              answers: toSend,
               expectedModified: draft['base_modified'] as String?,
               force: jobPayload['force'] == true,
             );
+            await _db.setServerSnapshot(draftLocalId, response.answers);
+            await _db.clearConflict(draftLocalId);
           }
           await _db.setDraftBaseModified(draftLocalId, response?.modified);
 
@@ -548,6 +565,8 @@ class OutboxSync {
             draft,
             answers: answers,
             comment: comment,
+            // The same check as a save, on the copy the submit reads anyway.
+            prepare: (before) => _guard.prepare(draft, answers, before),
           );
           response = submitted.detail;
           await _db.setDraftState(draftLocalId, OutboxDatabase.syncedState);
@@ -577,10 +596,11 @@ class OutboxSync {
       // Someone changed this submission on the server since the phone
       // last saw it. Overwriting would silently lose their change, and
       // retrying gets the same answer: stop and let the user choose.
-      if (InfriveApi.isConflict(error)) {
-        const reason =
-            'Someone changed this submission on the server since you last '
-            'saved it. Keep your version, or take theirs.';
+      if (error is AnswerConflict || InfriveApi.isConflict(error)) {
+        final reason = error is AnswerConflict
+            ? error.message
+            : 'Someone changed this submission on the server since you last '
+                  'saved it. Keep your version, or take theirs.';
         await _db.markJobFailed(id, reason);
         await _db.setDraftState(
           draftLocalId,

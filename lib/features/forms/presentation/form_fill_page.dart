@@ -18,6 +18,7 @@ import '../../../core/services/connectivity_service.dart';
 import '../../../core/services/geo_stamp_service.dart';
 import '../../../core/services/photo_stamper.dart';
 import '../../../core/storage/attachment_store.dart';
+import '../../../core/storage/conflict_guard.dart';
 import '../../../core/storage/outbox_db.dart';
 import '../../../core/storage/outbox_sync.dart';
 import '../../../core/storage/submission_creator.dart';
@@ -135,13 +136,64 @@ class _FormFillPageState extends State<FormFillPage>
     });
   }
 
-  /// Writes the current answers now (in the chain).
+  /// Questions the user has changed (or that a rule cleared) on this
+  /// screen. Only these are written back: the draft can gain answers from
+  /// elsewhere while the screen is open — a background sync taking in
+  /// someone else's change from the server — and writing the whole map
+  /// would put the old ones back.
+  final Set<String> _touched = {};
+
+  /// The touched answers as they stand; a cleared one as an explicit null,
+  /// so the server hears it was cleared.
+  Map<String, Object?> _touchedPatch() => {
+    for (final k in _touched) k: answers.containsKey(k) ? answers[k] : null,
+  };
+
+  /// Writes the user's changes now (in the chain).
   void _writeAnswersNow() {
     final current = submission;
-    if (current == null || isViewOnly) return;
-    final snapshot = Map<String, dynamic>.from(answers);
+    if (current == null || isViewOnly || _touched.isEmpty) return;
+    final patch = _touchedPatch();
     _queueWrite(
-      () => OutboxDatabase.instance.updateDraftAnswers(current.name, snapshot),
+      () => OutboxDatabase.instance.patchDraftAnswers(current.name, patch),
+    );
+  }
+
+  /// Takes into the screen what the draft gained elsewhere — answers to
+  /// questions the user hasn't changed here — so what's on screen, and
+  /// what Save or Submit sends, is the draft as it really is.
+  Future<void> _pullFromDb() async {
+    final current = submission;
+    if (current == null || !isLocalDraft) return;
+    final draft = await OutboxDatabase.instance.getDraft(current.name);
+    if (draft == null || !mounted) return;
+    final stored = Map<String, dynamic>.from(
+      jsonDecode(draft['answers_json'] as String) as Map,
+    );
+    final changed = <String>[
+      for (final k in {...stored.keys, ...answers.keys})
+        if (!_touched.contains(k) &&
+            jsonEncode(stored[k]) != jsonEncode(answers[k]))
+          k,
+    ];
+    if (changed.isEmpty) return;
+    setState(() {
+      for (final k in changed) {
+        if (stored.containsKey(k)) {
+          answers[k] = stored[k];
+        } else {
+          answers.remove(k);
+        }
+      }
+    });
+  }
+
+  /// The draft's answers as the database holds them, after the user's
+  /// changes have been written — what a save or submit sends.
+  Future<Map<String, dynamic>> _storedAnswers(String localId) async {
+    final draft = (await OutboxDatabase.instance.getDraft(localId))!;
+    return Map<String, dynamic>.from(
+      jsonDecode(draft['answers_json'] as String) as Map,
     );
   }
 
@@ -335,6 +387,9 @@ class _FormFillPageState extends State<FormFillPage>
       // Same state `setDraftServerName` gives a draft the server knows.
       state: 'syncing',
     );
+    // The server's answers now: what a later save measures someone else's
+    // changes against.
+    await OutboxDatabase.instance.setServerSnapshot(localId, detail.answers);
     // The version being edited: a save is refused if someone else changes
     // it in the meantime (once the server checks).
     await OutboxDatabase.instance.setDraftBaseModified(
@@ -408,7 +463,10 @@ class _FormFillPageState extends State<FormFillPage>
               pendingPhotoPaths[questionId]!.length,
         )
         .toList();
-    if (completedQuestionIds.isEmpty && photoQuestionIds.isEmpty) return;
+    if (completedQuestionIds.isEmpty && photoQuestionIds.isEmpty) {
+      await _pullFromDb();
+      return;
+    }
 
     final syncedAnswers =
         jsonDecode(draft['answers_json'] as String) as Map<String, dynamic>;
@@ -702,6 +760,7 @@ class _FormFillPageState extends State<FormFillPage>
         final rule = FieldBehaviour.parse(q.rule).dependsOn;
         if (rule.isEmpty || dependsMet(rule, answers)) continue;
         answers.remove(q.id);
+        _touched.add(q.id);
         final hadFile = pendingUploadPaths.remove(q.id) != null;
         final hadPhotos = pendingPhotoPaths.remove(q.id) != null;
         if (hadFile || hadPhotos) {
@@ -725,6 +784,7 @@ class _FormFillPageState extends State<FormFillPage>
     var wasSkipped = false;
     setState(() {
       answers[questionId] = value;
+      _touched.add(questionId);
       // Coming back and answering retires the skip mark: the user has
       // dealt with the question, so the row should stop flagging it.
       wasSkipped = skippedQuestionIds.remove(questionId);
@@ -1153,7 +1213,11 @@ class _FormFillPageState extends State<FormFillPage>
 
     setState(() => isSubmitting = true);
     await _writes;
-    await OutboxDatabase.instance.updateDraftAnswers(current.name, answers);
+    await OutboxDatabase.instance.patchDraftAnswers(
+      current.name,
+      _touchedPatch(),
+    );
+    await _pullFromDb();
     // Submitting again is trying again: out of attention, failed jobs
     // back in line.
     await OutboxDatabase.instance.reviveDraft(current.name);
@@ -1171,11 +1235,15 @@ class _FormFillPageState extends State<FormFillPage>
         await _saveToServer(current.name);
         // Re-reads the server first and records what it saw, so if this
         // reply is lost the queue can tell it went through and won't send
-        // it again.
+        // it again — and checks nobody changed the same answers meanwhile.
+        final draft = (await OutboxDatabase.instance.getDraft(current.name))!;
+        final stored = await _storedAnswers(current.name);
         await SubmissionSubmitter(infrive).submit(
-          (await OutboxDatabase.instance.getDraft(current.name))!,
-          answers: answers,
+          draft,
+          answers: stored,
           comment: _skipNote(),
+          prepare: (before) =>
+              ConflictGuard(infrive).prepare(draft, stored, before),
         );
         await OutboxDatabase.instance.setDraftState(current.name, 'synced');
 
@@ -1188,6 +1256,10 @@ class _FormFillPageState extends State<FormFillPage>
         if (!mounted) return;
         if (isSessionExpired(error)) {
           signOutToLogin(context);
+          return;
+        }
+        if (error is AnswerConflict) {
+          await _holdForConflict(current.name, error, submit: true);
           return;
         }
         // Lost connection mid-request, or the server failing (5xx): the
@@ -1210,7 +1282,7 @@ class _FormFillPageState extends State<FormFillPage>
     // this screen is long gone and the skip marks with it.
     await OutboxDatabase.instance.queueDraft(
       current.name,
-      answers: answers,
+      patch: _touchedPatch(),
       submit: true,
       submitPayload: {'comment': ?_skipNote()},
     );
@@ -1235,11 +1307,12 @@ class _FormFillPageState extends State<FormFillPage>
   /// unanswered, so a lost reply doesn't become a second submission.
   Future<String> _saveToServer(String localId) async {
     final draft = (await OutboxDatabase.instance.getDraft(localId))!;
+    final stored = await _storedAnswers(localId);
     final existing = draft['server_name'] as String?;
     final String name;
     SubmissionDetail? saved;
     if (existing == null) {
-      final created = await SubmissionCreator(infrive).create(draft, answers);
+      final created = await SubmissionCreator(infrive).create(draft, stored);
       name = created.name;
       saved = created.detail;
       if (created.reused) {
@@ -1248,19 +1321,32 @@ class _FormFillPageState extends State<FormFillPage>
           form: draft['form'] as String,
           stage: draft['stage'] as String?,
           submission: name,
-          answers: answers,
+          answers: stored,
         );
+        await OutboxDatabase.instance.setServerSnapshot(localId, saved.answers);
       }
     } else {
       name = existing;
+      // Someone may have changed this submission since this phone last
+      // synced: take in their changes to questions not touched here, and
+      // stop if the same questions were changed differently on both sides.
+      final server = await infrive.getSubmission(existing);
+      final toSend = await ConflictGuard(infrive).prepare(
+        draft,
+        stored,
+        server,
+      );
       saved = await infrive.saveSubmission(
         form: draft['form'] as String,
         stage: draft['stage'] as String?,
         submission: existing,
-        answers: answers,
+        answers: toSend,
         clientUuid: draft['client_uuid'] as String?,
         expectedModified: draft['base_modified'] as String?,
       );
+      await OutboxDatabase.instance.setServerSnapshot(localId, saved.answers);
+      await OutboxDatabase.instance.clearConflict(localId);
+      await _pullFromDb();
     }
     await OutboxDatabase.instance.setDraftBaseModified(
       localId,
@@ -1268,6 +1354,42 @@ class _FormFillPageState extends State<FormFillPage>
     );
     if (mounted) setState(() => isScratch = false);
     return name;
+  }
+
+  /// The same answers were changed on the server too. Nothing was sent:
+  /// the Save (or Submit) is queued, and waits — the draft shows as
+  /// "Changed on server" on the Drafts screen until the user picks which
+  /// answers to keep. Then it carries on by itself.
+  Future<void> _holdForConflict(
+    String localId,
+    AnswerConflict conflict, {
+    required bool submit,
+  }) async {
+    await OutboxDatabase.instance.queueDraft(
+      localId,
+      patch: _touchedPatch(),
+      submit: submit,
+      submitPayload: submit ? {'comment': ?_skipNote()} : null,
+    );
+    await OutboxDatabase.instance.setDraftState(
+      localId,
+      OutboxDatabase.conflictState,
+      error: conflict.message,
+    );
+    unawaited(OutboxSync.instance.refreshPendingCount());
+    if (!mounted) return;
+    setState(() {
+      isSubmitting = false;
+      isSavingDraft = false;
+      isScratch = false;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 6),
+        content: Text('${conflict.message} Open Drafts to choose.'),
+      ),
+    );
+    if (submit) Navigator.of(context).pop();
   }
 
   /// Takes a never-saved draft off the scratch shelf once it's headed to
@@ -1286,7 +1408,11 @@ class _FormFillPageState extends State<FormFillPage>
 
     setState(() => isSavingDraft = true);
     await _writes;
-    await OutboxDatabase.instance.updateDraftAnswers(current.name, answers);
+    await OutboxDatabase.instance.patchDraftAnswers(
+      current.name,
+      _touchedPatch(),
+    );
+    await _pullFromDb();
     await OutboxDatabase.instance.reviveDraft(current.name);
 
     // Same split as submit: direct when it can be, queued otherwise.
@@ -1312,6 +1438,10 @@ class _FormFillPageState extends State<FormFillPage>
           signOutToLogin(context);
           return;
         }
+        if (error is AnswerConflict) {
+          await _holdForConflict(current.name, error, submit: false);
+          return;
+        }
         if (error is! NetworkException) {
           setState(() => isSavingDraft = false);
           ScaffoldMessenger.of(context)
@@ -1322,7 +1452,10 @@ class _FormFillPageState extends State<FormFillPage>
       }
     }
 
-    await OutboxDatabase.instance.queueDraft(current.name, answers: answers);
+    await OutboxDatabase.instance.queueDraft(
+      current.name,
+      patch: _touchedPatch(),
+    );
     if (mounted) setState(() => isScratch = false);
     OutboxSync.instance.wake();
 
@@ -1393,7 +1526,10 @@ class _FormFillPageState extends State<FormFillPage>
     }
 
     await _writes;
-    await OutboxDatabase.instance.updateDraftAnswers(current.name, answers);
+    await OutboxDatabase.instance.patchDraftAnswers(
+      current.name,
+      _touchedPatch(),
+    );
     // Photos and files still waiting to upload are work too, even with
     // every written answer blank — dropping the row would bin their
     // queued jobs along with it.
