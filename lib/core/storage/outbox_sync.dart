@@ -15,6 +15,7 @@ import '../utils/ids.dart';
 import 'attachment_store.dart';
 import 'outbox_db.dart';
 import 'submission_creator.dart';
+import 'submission_submitter.dart';
 
 /// What the outbox is doing right now, so the banner can say something
 /// true. Without this it could only guess from [OutboxSync.pendingCount],
@@ -84,7 +85,9 @@ enum _JobOutcome {
 /// *other* drafts still get a turn — satisfying "different submissions
 /// may sync in parallel" without actually firing concurrent requests.
 class OutboxSync {
-  OutboxSync._(this._api, this._upload) : _creator = SubmissionCreator(_api);
+  OutboxSync._(this._api, this._upload)
+    : _creator = SubmissionCreator(_api),
+      _submitter = SubmissionSubmitter(_api);
 
   static OutboxSync? _instance;
   static OutboxSync get instance => _instance!;
@@ -112,6 +115,7 @@ class OutboxSync {
   final InfriveApi _api;
   final AttachmentUploader _upload;
   final SubmissionCreator _creator;
+  final SubmissionSubmitter _submitter;
   final _db = OutboxDatabase.instance;
   final ValueNotifier<int> pendingCount = ValueNotifier<int>(0);
 
@@ -510,11 +514,14 @@ class OutboxSync {
           final comment = raw == null
               ? null
               : (jsonDecode(raw) as Map<String, dynamic>)['comment'] as String?;
-          response = await _api.submit(
-            serverName,
+          // Re-reads the server first: a submit whose reply was lost is
+          // recognised from the workflow history and never sent twice.
+          final submitted = await _submitter.submit(
+            draft,
             answers: answers,
             comment: comment,
           );
+          response = submitted.detail;
           await _db.setDraftState(draftLocalId, OutboxDatabase.syncedState);
           await _db.setDraftBaseModified(draftLocalId, response.modified);
       }

@@ -48,7 +48,7 @@ class OutboxDatabase {
   /// the user to keep their version or take the server's.
   static const conflictState = 'conflict';
 
-  static const schemaVersion = 8;
+  static const schemaVersion = 9;
 
   Database? _db;
 
@@ -112,6 +112,23 @@ class OutboxDatabase {
     await _upgradeTo6(db);
     await _upgradeTo7(db);
     await _upgradeTo8(db);
+    await _upgradeTo9(db);
+  }
+
+  /// Bookkeeping for submitting, which isn't safe to repeat either: a
+  /// repeat is refused at best, and in a workflow state that still allows
+  /// edits it could move the submission on a second time.
+  /// - `submit_sent_at`: set just before a submit is sent, cleared once its
+  ///   outcome is known.
+  /// - `submit_base_history`: how many workflow history rows the
+  ///   submission had just before that send. Every workflow action adds
+  ///   one, naming who did it, in the same transaction — so a new row by
+  ///   this user since then means the submit went through.
+  static Future<void> _upgradeTo9(Database db) async {
+    await db.execute('ALTER TABLE drafts ADD COLUMN submit_sent_at INTEGER');
+    await db.execute(
+      'ALTER TABLE drafts ADD COLUMN submit_base_history INTEGER',
+    );
   }
 
   /// Bookkeeping for creating a draft's submission on the server, the one
@@ -188,6 +205,9 @@ class OutboxDatabase {
     }
     if (oldVersion < 8) {
       await _upgradeTo8(db);
+    }
+    if (oldVersion < 9) {
+      await _upgradeTo9(db);
     }
   }
 
@@ -419,6 +439,34 @@ class OutboxDatabase {
     await db.update(
       'drafts',
       {'create_sent_at': null, 'create_sent_json': null},
+      where: 'local_id = ?',
+      whereArgs: [localId],
+    );
+  }
+
+  // ---- submitting on the server (see _upgradeTo9)
+
+  /// Notes, just before a submit is sent, how many history rows the
+  /// submission had.
+  Future<void> markSubmitSent(String localId, {required int baseHistory}) async {
+    final db = await _database;
+    await db.update(
+      'drafts',
+      {
+        'submit_sent_at': DateTime.now().millisecondsSinceEpoch,
+        'submit_base_history': baseHistory,
+      },
+      where: 'local_id = ?',
+      whereArgs: [localId],
+    );
+  }
+
+  /// The submit's outcome is known (done, or refused): nothing to look for.
+  Future<void> clearSubmitSent(String localId) async {
+    final db = await _database;
+    await db.update(
+      'drafts',
+      {'submit_sent_at': null, 'submit_base_history': null},
       where: 'local_id = ?',
       whereArgs: [localId],
     );
@@ -1040,6 +1088,8 @@ class OutboxDatabase {
           'state': syncedState,
           'error': null,
           'synced_at': DateTime.now().millisecondsSinceEpoch,
+          'submit_sent_at': null,
+          'submit_base_history': null,
         },
         where: 'local_id = ?',
         whereArgs: [localId],

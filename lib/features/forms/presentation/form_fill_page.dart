@@ -21,6 +21,7 @@ import '../../../core/storage/attachment_store.dart';
 import '../../../core/storage/outbox_db.dart';
 import '../../../core/storage/outbox_sync.dart';
 import '../../../core/storage/submission_creator.dart';
+import '../../../core/storage/submission_submitter.dart';
 import '../../../core/theme/app_colors.dart';
 
 import 'package:q_pro/core/theme/app_theme.dart';
@@ -1126,9 +1127,12 @@ class _FormFillPageState extends State<FormFillPage> {
         pendingPhotoPaths.isEmpty &&
         !await OutboxDatabase.instance.hasPendingJobs(current.name)) {
       try {
-        final serverName = await _saveToServer(current.name);
-        await infrive.submit(
-          serverName,
+        await _saveToServer(current.name);
+        // Re-reads the server first and records what it saw, so if this
+        // reply is lost the queue can tell it went through and won't send
+        // it again.
+        await SubmissionSubmitter(infrive).submit(
+          (await OutboxDatabase.instance.getDraft(current.name))!,
           answers: answers,
           comment: _skipNote(),
         );
@@ -1145,13 +1149,18 @@ class _FormFillPageState extends State<FormFillPage> {
           signOutToLogin(context);
           return;
         }
-        if (error is! NetworkException) {
+        // Lost connection mid-request, or the server failing (5xx): the
+        // outcome is unknown, so queue it — the queue checks the server
+        // before sending again. Anything else is the server saying no.
+        final unknown =
+            error is NetworkException ||
+            (error is FrappeException && (error.statusCode ?? 0) >= 500);
+        if (!unknown) {
           setState(() => isSubmitting = false);
           ScaffoldMessenger.of(context)
               .showSnackBar(SnackBar(content: Text(describeError(error))));
           return;
         }
-        // Lost connection mid-request: queue it instead.
       }
     }
 

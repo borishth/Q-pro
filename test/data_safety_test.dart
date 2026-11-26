@@ -36,6 +36,10 @@ SubmissionDetail _detail(String name) => SubmissionDetail(
 class _Api extends InfriveApi {
   _Api() : super(FrappeClient('http://fake.invalid/'));
 
+  /// Each submit first re-reads the submission: an ordinary editable draft.
+  @override
+  Future<SubmissionDetail> getSubmission(String name) async => _detail(name);
+
   final saves = <({String? submission, String? clientUuid})>[];
   final submits = <String>[];
   final List<Object> submitFailures = [];

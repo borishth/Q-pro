@@ -37,6 +37,10 @@ SubmissionDetail _fakeSubmission(String name) => SubmissionDetail(
 class FakeInfriveApi extends InfriveApi {
   FakeInfriveApi() : super(FrappeClient('http://fake.invalid/'));
 
+  /// Each submit first re-reads the submission: an ordinary editable draft.
+  @override
+  Future<SubmissionDetail> getSubmission(String name) async => _fakeSubmission(name);
+
   final List<SubmissionDetail Function()> _saveQueue = [];
   final List<SubmissionDetail Function()> _submitQueue = [];
   int saveCallCount = 0;
