@@ -357,7 +357,9 @@ class _DashboardPageState extends State<DashboardPage>
             filter: ImageFilter.blur(sigmaX: 0, sigmaY: 0),
             child: Container(
               decoration: BoxDecoration(
-                color: AppColors.white.withValues(alpha: 0.05),
+                // A solid card fill over the header surface, as in the
+                // design (white in light mode).
+                color: context.colors.card,
                 borderRadius: const BorderRadius.vertical(
                   bottom: Radius.circular(AppRadius.xl),
                 ),
@@ -442,7 +444,6 @@ class _DashboardPageState extends State<DashboardPage>
   /// underneath.
   Widget _buildLiveInfoCard() {
     final muted = context.text.bodySmall!.copyWith(
-      fontWeight: FontWeight.w500,
       color: context.colors.muted,
     );
     return Container(
@@ -504,7 +505,7 @@ class _DashboardPageState extends State<DashboardPage>
                       'Today: ${place.label != null ? '${place.label} • ' : ''}'
                       '$_formattedFullDate • $_formattedTime',
                   style: context.text.labelLarge!.copyWith(
-                    fontWeight: FontWeight.w500,
+                    fontWeight: FontWeight.w400,
                     color: context.colors.muted,
                   ),
                 ),

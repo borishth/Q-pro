@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 /// when the phone switches mode.
 ///
 ///            Background  Container  Bars     Accent   Text
-///   Light    F4F6FA      FFFFFF     1E3A5F   2563EB   111827
+///   Light    F5F6F8      FFFFFF     435971   5274B9   2D3440
 ///   Dark     0F172A      1E293B     020617   38BDF8   E2E8F0
 ///
 /// Field names follow the original design tokens: [orange] is the accent
@@ -116,31 +116,31 @@ class AppPalette extends ThemeExtension<AppPalette> {
   final Color onboardingBottom;
 
   static const light_ = AppPalette(
-    navy: Color(0xFF1E3A5F),
-    navy2: Color(0xFF24456F),
-    navy3: Color(0xFF2E5482),
-    ink: Color(0xFF1E3A5F),
-    orange: Color(0xFF2563EB),
-    orange2: Color(0xFF1D4ED8),
+    navy: Color(0xFF435971),
+    navy2: Color(0xFF4D6886),
+    navy3: Color(0xFF58779B),
+    ink: Color(0xFF3E536C),
+    orange: Color(0xFF5274B9),
+    orange2: Color(0xFF4665A5),
     onAccent: Color(0xFFFFFFFF),
-    slate: Color(0xFF8B9DB5),
-    light: Color(0xFFF4F6FA),
+    slate: Color(0xFF8B9AAD),
+    light: Color(0xFFF5F6F8),
     card: Color(0xFFFFFFFF),
-    background: Color(0xFFE8ECF1),
-    text: Color(0xFF111827),
+    background: Color(0xFFEEF0F3),
+    text: Color(0xFF2D3440),
     muted: Color(0xFF6B7C93),
-    border: Color(0xFFDCE3ED),
-    heading: Color(0xFF0F172A),
+    border: Color(0xFFE0E4EA),
+    heading: Color(0xFF273240),
     subtle: Color(0xFF64748B),
-    tagGreenBg: Color(0xFFE8F5ED),
-    tagYellowBg: Color(0xFFFEF8E7),
-    tagRedBg: Color(0xFFFDECEA),
-    warningText: Color(0xFFB45309),
-    headerSurface: Color(0xFFCCD0CF),
-    headerAccentText: Color(0xFF7C2D12),
+    tagGreenBg: Color(0xFFEDF4EF),
+    tagYellowBg: Color(0xFFF7F3E9),
+    tagRedBg: Color(0xFFF8EEEE),
+    warningText: Color(0xFF966332),
+    headerSurface: Color(0xFFDCE0DE),
+    headerAccentText: Color(0xFF815746),
     badgeSurface: Color(0xFFEFF6FF),
     badgeBorder: Color(0xFFDBEAFE),
-    gradientNavy: [Color(0xFF2E5482), Color(0xFF1E3A5F)],
+    gradientNavy: [Color(0xFF58779B), Color(0xFF435971)],
     shadow: Color(0x14000000),
     onboardingTop: Color(0xFF16305F),
     onboardingBottom: Color(0xFF0B1B3A),

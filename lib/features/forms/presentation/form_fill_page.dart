@@ -2277,7 +2277,7 @@ class _FormFillPageState extends State<FormFillPage>
                   ..add({for (final c in columns) c: ''});
                 updateAnswer(question.id, updated);
               },
-              icon: const Icon(Icons.add, size: 16),
+              icon: const Icon(Icons.add, size: 18),
               label: const Text('Add row'),
             ),
         ],

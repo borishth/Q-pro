@@ -29,16 +29,16 @@ class WelcomePage extends StatefulWidget {
 }
 
 // The welcome palette: a fixed brand look, the same in light and dark mode.
-const _ink = Color(0xFF1F1D20); // near-black
-const _charcoal = Color(0xFF3E3D38); // dark charcoal
-const _rust = Color(0xFF803E2F); // rust red
+const _ink = Color(0xFF353238); // near-black
+const _charcoal = Color(0xFF4B4945); // dark charcoal
+const _rust = Color(0xFF8F6659); // rust red
 const _taupe = Color(0xFFA79986); // taupe
-const _brown = Color(0xFF3E2522); // dark brown
-const _mocha = Color(0xFF8C6E63); // mocha
-const _tan = Color(0xFFD3A376); // tan
-const _peach = Color(0xFFFFE0B2); // peach cream
-const _cream = Color(0xFFFFF2DF); // light cream
-const _card = Color(0xFFCCD0CF); // light grey: the text containers
+const _brown = Color(0xFF59443F); // dark brown
+const _mocha = Color(0xFF957E75); // mocha
+const _tan = Color(0xFFD2B495); // tan
+const _peach = Color(0xFFF2DFC8); // peach cream
+const _cream = Color(0xFFF8F0E5); // light cream
+const _card = Color(0xFFDCE0DE); // light grey: the text containers
 
 // The photo behind all four cards, and how strongly each card's colours
 // cover it (0 = photo only, 1 = colour only). The bottom is darker so the
@@ -403,7 +403,7 @@ class _Greeting extends StatelessWidget {
 
 // ---------------- CARD ----------------
 
-/// The #CCD0CF container every card shares: icon tile, badge, title, then the
+/// The #DCE0DE container every card shares: icon tile, badge, title, then the
 /// card's own content. Fills the space down to the dots and scrolls on small
 /// phones rather than overflowing.
 class _Slide extends StatelessWidget {
@@ -917,7 +917,6 @@ class _Dots extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
       children: [
         for (var i = 0; i < count; i++)
           GestureDetector(
@@ -970,23 +969,11 @@ class _NextBar extends StatelessWidget {
       height: 60,
       child: Row(
         children: [
-          Text.rich(
-            TextSpan(
-              children: [
-                TextSpan(
-                  text: two(index + 1),
-                  style: context.mono.titleMedium!.copyWith(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                TextSpan(
-                  text: ' / ${two(count)}',
-                  style: context.mono.titleMedium!.copyWith(
-                    color: Colors.white.withValues(alpha: 0.5),
-                  ),
-                ),
-              ],
+          Text(
+            '${two(index + 1)} / ${two(count)}',
+            style: context.mono.titleMedium!.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.w700,
             ),
           ),
           const Spacer(),

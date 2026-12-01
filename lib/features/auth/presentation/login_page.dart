@@ -283,7 +283,7 @@ class _LoginPageState extends State<LoginPage>
                                       'USERNAME OR EMAIL',
                                       style: context.text.labelLarge!.copyWith(
                                         color: context.colors.muted,
-                                        letterSpacing: 0.06,
+                                        letterSpacing: 0.6,
                                       ),
                                     ),
                                     const SizedBox(height: AppSpacing.sm),
@@ -303,7 +303,7 @@ class _LoginPageState extends State<LoginPage>
                                       'PASSWORD',
                                       style: context.text.labelLarge!.copyWith(
                                         color: context.colors.muted,
-                                        letterSpacing: 0.06,
+                                        letterSpacing: 0.6,
                                       ),
                                     ),
                                     const SizedBox(height: AppSpacing.sm),
@@ -336,6 +336,16 @@ class _LoginPageState extends State<LoginPage>
                               Align(
                                 alignment: Alignment.centerRight,
                                 child: TextButton(
+                                  // Flush with the field's right edge, as
+                                  // in the design: no horizontal inset.
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 10,
+                                    ),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
                                   onPressed: () {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       const SnackBar(
@@ -348,7 +358,6 @@ class _LoginPageState extends State<LoginPage>
                                   child: Text(
                                     'Forgot Password?',
                                     style: context.text.bodySmall!.copyWith(
-                                      fontWeight: FontWeight.w500,
                                       color: context.colors.orange,
                                     ),
                                   ),

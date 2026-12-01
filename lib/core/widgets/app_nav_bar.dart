@@ -71,7 +71,7 @@ class AppNavBar extends StatelessWidget {
                   style: context.text.titleSmall!.copyWith(
                     fontWeight: FontWeight.w600,
                     color: AppColors.white,
-                    letterSpacing: 0.01,
+                    letterSpacing: 0.15,
                   ),
                 ),
                 if (breadcrumb != null)

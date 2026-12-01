@@ -327,6 +327,16 @@ class _ProjectCard extends StatelessWidget {
       child: _Surface(
         onTap: onTap,
         padding: const EdgeInsets.all(AppSpacing.card),
+        // Flatter than the analytics card above it: tighter corners and a
+        // light contact shadow.
+        radius: AppRadius.md,
+        shadow: [
+          BoxShadow(
+            color: context.colors.heading.withValues(alpha: 0.05),
+            blurRadius: 3,
+            offset: const Offset(0, 2),
+          ),
+        ],
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -337,7 +347,7 @@ class _ProjectCard extends StatelessWidget {
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(
-                    color: context.colors.orange.withValues(alpha: 0.10),
+                    color: context.colors.light,
                     borderRadius: BorderRadius.circular(AppRadius.md),
                   ),
                   child: Icon(
@@ -407,7 +417,7 @@ class _ProjectCard extends StatelessWidget {
                         text: '$percent%',
                         style: context.text.bodyLarge!.copyWith(
                           fontWeight: FontWeight.w800,
-                          color: context.colors.ink,
+                          color: context.colors.orange,
                         ),
                       ),
                       TextSpan(
@@ -538,8 +548,10 @@ class _Count extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: context.text.labelLarge!.copyWith(
-                  fontWeight: FontWeight.w500,
-                  color: context.colors.muted,
+                  fontWeight: FontWeight.w400,
+                  color: context.isDark
+                      ? AppColors.navIconDark
+                      : AppColors.navIcon,
                 ),
               ),
             ),
@@ -550,9 +562,10 @@ class _Count extends StatelessWidget {
           padding: const EdgeInsets.only(left: 14),
           child: Text(
             '$value',
+            // Each count in its status colour, matching its dot and bar.
             style: context.text.titleSmall!.copyWith(
               fontWeight: FontWeight.w800,
-              color: context.colors.ink,
+              color: color,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
@@ -621,17 +634,33 @@ class _SegmentedBar extends StatelessWidget {
 }
 
 class _Surface extends StatelessWidget {
-  const _Surface({required this.child, required this.padding, this.onTap});
+  const _Surface({
+    required this.child,
+    required this.padding,
+    this.onTap,
+    this.radius = AppRadius.lg,
+    this.shadow,
+  });
 
   final Widget child;
   final EdgeInsets padding;
+  final double radius;
+
+  /// Defaults to the palette's soft shadow.
+  final List<BoxShadow>? shadow;
 
   /// Makes the whole card tappable (ripple + press).
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return AppCard(onTap: onTap, padding: padding, child: child);
+    return AppCard(
+      onTap: onTap,
+      padding: padding,
+      radius: radius,
+      shadow: shadow,
+      child: child,
+    );
   }
 }
 

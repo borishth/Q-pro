@@ -178,7 +178,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
               : AppSpacing.lg,
         ),
         itemCount: projects.length,
-        separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.md),
+        separatorBuilder: (_, _) => const SizedBox(height: 22),
         itemBuilder: (context, index) => _ProjectCard(
           project: projects[index],
           onTap: () => openProject(projects[index]),
@@ -209,6 +209,15 @@ class _ProjectCard extends StatelessWidget {
 
     return AppCard(
       onTap: onTap,
+      // A flatter card than the default: tighter corners, a light shadow.
+      radius: 10,
+      shadow: [
+        BoxShadow(
+          color: context.colors.heading.withValues(alpha: 0.05),
+          blurRadius: 3,
+          offset: const Offset(0, 2),
+        ),
+      ],
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.lg,
         AppSpacing.md + 2,
@@ -228,7 +237,7 @@ class _ProjectCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: context.text.titleSmall!.copyWith(
                     fontWeight: FontWeight.w700,
-                    color: context.colors.text,
+                    color: context.colors.heading,
                     height: 1.25,
                   ),
                 ),

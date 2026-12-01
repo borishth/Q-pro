@@ -29,7 +29,8 @@ class AppTheme {
   ///                           height 1.5 for multi-line captions)
   ///   label    11 / 10 / 9    tags, chips, small caps labels
   static TextTheme _textTheme(AppPalette p) {
-    TextStyle s(double size, FontWeight w, Color c, {double? height}) =>
+    // Every Figma text style sets a 1.3 line height.
+    TextStyle s(double size, FontWeight w, Color c, {double height = 1.3}) =>
         TextStyle(
           fontFamily: fontSans,
           fontSize: size,

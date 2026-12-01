@@ -54,49 +54,49 @@ class AppColors {
 
   // Status (the same across any palette).
   /// Success / approved.
-  static const Color green = Color(0xFF16A34A);
+  static const Color green = Color(0xFF3C845E);
 
   /// Warning / pending.
-  static const Color yellow = Color(0xFFF59E0B);
+  static const Color yellow = Color(0xFFC29142);
 
   /// Error / rework.
-  static const Color red = Color(0xFFDC2626);
+  static const Color red = Color(0xFFB65B60);
 
   /// Info / neutral notices.
-  static const Color info = Color(0xFF2563EB);
+  static const Color info = Color(0xFF5274B9);
 
   /// Marks anything that is a form (icon chips, "start form" buttons).
-  static const Color formAccent = Color(0xFF7C3AED);
+  static const Color formAccent = Color(0xFF8064B3);
 
   /// Sky blue used for "approval" and informational highlights.
-  static const Color sky = Color(0xFF0284C7);
+  static const Color sky = Color(0xFF4387A6);
 
   /// Filled rating star.
-  static const Color star = Color(0xFFFFB020);
+  static const Color star = Color(0xFFC99C4F);
 
   /// Rating scale steps between [red], [yellow] and [green].
-  static const Color ratingOrange = Color(0xFFEA580C);
-  static const Color ratingLime = Color(0xFF65A30D);
+  static const Color ratingOrange = Color(0xFFB87543);
+  static const Color ratingLime = Color(0xFF77A13B);
 
   /// Form-status chart series.
-  static const Color statusInProgress = Color(0xFFE85F00);
+  static const Color statusInProgress = Color(0xFFB87543);
 
   /// Pastel tiles behind the decorative project map thumbnail.
   static const List<List<Color>> mapGradients = [
-    [Color(0xFFD4E3F7), Color(0xFFB8CCEE)],
+    [Color(0xFFD4E3F7), Color(0xFFC0CEE5)],
     [Color(0xFFD4E8D4), Color(0xFFB8D4B8)],
     [Color(0xFFF7D4D4), Color(0xFFEEB8B8)],
     [Color(0xFFFEF3E8), Color(0xFFEED8B8)],
   ];
 
   /// Grid lines on the project map thumbnail.
-  static const Color mapArea = Color(0x336482B4);
+  static const Color mapArea = Color(0x337388AA);
 
   // Floating bottom bars: kept as frosted glass, outside the palette.
   /// Orange count badges on the floating bars.
-  static const Color navBadge = Color(0xFFFF6B00);
-  static const Color navCapsule = Color(0xFF0F172A);
-  static const Color navIcon = Color(0xFF475569);
+  static const Color navBadge = Color(0xFFDE7930);
+  static const Color navCapsule = Color(0xFF323D4D);
+  static const Color navIcon = Color(0xFF56616F);
   static const Color navIconDark = Color(0xFF94A3B8);
 
   // Gradient icon-chip pairs (category accents for quick-action grids)
@@ -106,15 +106,15 @@ class AppColors {
   ];
   static const List<Color> gradientEmerald = [
     Color(0xFF34D399),
-    Color(0xFF14B8A6),
+    Color(0xFF42B2A6),
   ];
   static const List<Color> gradientBlue = [
-    Color(0xFF3B82F6),
-    Color(0xFF22D3EE),
+    Color(0xFF7097CF),
+    Color(0xFF71BECB),
   ];
   static const List<Color> gradientPurple = [
-    Color(0xFF6366F1),
-    Color(0xFF9333EA),
+    Color(0xFF8587CE),
+    Color(0xFFAA7AC4),
   ];
 
   /// Soft colored glow shadow for elevated cards/buttons on light

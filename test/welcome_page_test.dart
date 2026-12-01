@@ -57,13 +57,13 @@ void main() {
     expect(find.text('Skip'), findsNothing);
   });
 
-  testWidgets('the cards use the #CCD0CF container colour', (tester) async {
+  testWidgets('the cards use the #DCE0DE container colour', (tester) async {
     await pumpWelcome(tester);
     final card = tester
         .widgetList<Container>(find.byType(Container))
         .map((c) => c.decoration)
         .whereType<BoxDecoration>()
-        .where((d) => d.color == const Color(0xFFCCD0CF));
+        .where((d) => d.color == const Color(0xFFDCE0DE));
     expect(card, isNotEmpty);
   });
 

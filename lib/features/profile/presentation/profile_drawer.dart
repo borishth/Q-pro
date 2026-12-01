@@ -170,7 +170,7 @@ class _ProfileDrawerState extends State<ProfileDrawer>
           _Stagger(
             animation: anim,
             index: 0,
-            child: _buildHero(roleLabel, roleIcon),
+            child: _buildHero(),
           ),
           Padding(
             padding: EdgeInsets.fromLTRB(
@@ -226,30 +226,26 @@ class _ProfileDrawerState extends State<ProfileDrawer>
   /// Navy identity block: close button, avatar with a ring, name, user id
   /// and role pill. Its rounded bottom-right corner follows the panel's
   /// rounded right edge.
-  Widget _buildHero(String roleLabel, IconData roleIcon) {
+  Widget _buildHero() {
     final top = MediaQuery.of(context).padding.top;
     return Container(
       width: double.infinity,
-      padding: EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        top + AppSpacing.md,
-        AppSpacing.md,
-        AppSpacing.xl,
-      ),
+      // 20 at the sides, as in the design (between the lg and xl steps).
+      padding: EdgeInsets.fromLTRB(20, top + AppSpacing.md, 20, AppSpacing.xl),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [context.colors.navy, context.colors.navy3],
+          colors: [context.colors.ink, context.colors.navy3],
         ),
         borderRadius: const BorderRadius.only(
           bottomRight: Radius.circular(AppRadius.lg),
         ),
         boxShadow: [
           BoxShadow(
-            color: context.colors.navy.withValues(alpha: 0.28),
-            blurRadius: 24,
-            offset: const Offset(0, 10),
+            color: context.colors.navy.withValues(alpha: 0.14),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
           ),
         ],
       ),
@@ -262,8 +258,8 @@ class _ProfileDrawerState extends State<ProfileDrawer>
                 'MY PROFILE',
                 style: context.mono.labelLarge!.copyWith(
                   fontWeight: FontWeight.w700,
-                  color: AppColors.white.withValues(alpha: 0.55),
-                  letterSpacing: 1.5,
+                  color: AppColors.white.withValues(alpha: 0.85),
+                  letterSpacing: 1.4,
                 ),
               ),
               const Spacer(),
@@ -277,8 +273,11 @@ class _ProfileDrawerState extends State<ProfileDrawer>
                     width: 36,
                     height: 36,
                     decoration: BoxDecoration(
-                      color: AppColors.white.withValues(alpha: 0.12),
+                      color: AppColors.white.withValues(alpha: 0.10),
                       shape: BoxShape.circle,
+                      border: Border.all(
+                        color: AppColors.white.withValues(alpha: 0.18),
+                      ),
                     ),
                     child: const Icon(
                       Icons.close_rounded,
@@ -294,18 +293,18 @@ class _ProfileDrawerState extends State<ProfileDrawer>
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(3),
+                // 70 across: 1px border + 4px gap around the 60px avatar.
+                padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: AppColors.white.withValues(alpha: 0.10),
+                  color: AppColors.white.withValues(alpha: 0.12),
                   border: Border.all(
-                    color: context.colors.orange.withValues(alpha: 0.8),
-                    width: 2,
+                    color: AppColors.white.withValues(alpha: 0.35),
                   ),
                 ),
                 child: UserAvatar(radius: 30, initials: _initials),
               ),
-              const SizedBox(width: AppSpacing.lg),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -314,19 +313,19 @@ class _ProfileDrawerState extends State<ProfileDrawer>
                       _displayName,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: context.text.titleLarge!.copyWith(
+                      style: context.text.titleMedium!.copyWith(
                         fontWeight: FontWeight.w800,
                         color: AppColors.white,
                         letterSpacing: -0.3,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: AppSpacing.xs),
                     Text(
                       '@$_userId',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: context.mono.labelLarge!.copyWith(
-                        color: AppColors.white.withValues(alpha: 0.6),
+                      style: context.mono.bodySmall!.copyWith(
+                        color: AppColors.white.withValues(alpha: 0.86),
                         fontWeight: FontWeight.w400,
                       ),
                     ),
@@ -336,34 +335,6 @@ class _ProfileDrawerState extends State<ProfileDrawer>
             ],
           ),
           const SizedBox(height: AppSpacing.lg),
-          Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.md,
-              vertical: AppSpacing.sm,
-            ),
-            decoration: BoxDecoration(
-              color: AppColors.white.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(AppRadius.lg),
-              border: Border.all(
-                color: AppColors.white.withValues(alpha: 0.28),
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(roleIcon, size: 14, color: AppColors.white),
-                const SizedBox(width: AppSpacing.sm),
-                Text(
-                  roleLabel.toUpperCase(),
-                  style: context.mono.labelLarge!.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.white,
-                    letterSpacing: 1.2,
-                  ),
-                ),
-              ],
-            ),
-          ),
         ],
       ),
     );
