@@ -96,6 +96,10 @@ class AppColors {
   /// Orange count badges on the floating bars.
   static const Color navBadge = Color(0xFFDE7930);
   static const Color navCapsule = Color(0xFF323D4D);
+
+  /// The current tab's capsule on the dashboard's bar (Figma "Bottom
+  /// navigation").
+  static const Color navCapsuleHome = Color(0xFF007AB8);
   static const Color navIcon = Color(0xFF56616F);
   static const Color navIconDark = Color(0xFF94A3B8);
 

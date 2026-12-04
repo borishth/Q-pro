@@ -135,7 +135,6 @@ class _FormSubmissionsPageState extends State<FormSubmissionsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: context.colors.light,
       body: Column(
         children: [
           Container(

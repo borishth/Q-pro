@@ -9,6 +9,7 @@ import '../../../core/network/cache_fallback.dart';
 import '../../../core/network/session.dart';
 import '../../../core/services/connectivity_service.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/silk_theme.dart';
 import '../../../core/widgets/scale_button.dart';
 import '../../../core/widgets/status_tag.dart';
 import '../../projects/models/project.dart';
@@ -32,9 +33,7 @@ const _availableColor = formStatusAvailableColor;
 const _inProgressColor = formStatusInProgressColor;
 const _approvalColor = formStatusApprovalColor;
 
-typedef ProjectFormsLoader = Future<ProjectFormsLoad> Function(
-  Project project,
-);
+typedef ProjectFormsLoader = Future<ProjectFormsLoad> Function(Project project);
 
 /// Lets the dashboard's pull-to-refresh reload the analytics and wait for
 /// it, without reaching into the widget's state.
@@ -134,7 +133,8 @@ class _HomeProjectAnalyticsState extends State<HomeProjectAnalytics> {
 
   /// One load at a time: a reconnect and a pull-to-refresh landing
   /// together share the pass in flight.
-  Future<void> load() => _loading ??= _load().whenComplete(() => _loading = null);
+  Future<void> load() =>
+      _loading ??= _load().whenComplete(() => _loading = null);
 
   Future<void> _load() async {
     try {
@@ -157,7 +157,8 @@ class _HomeProjectAnalyticsState extends State<HomeProjectAnalytics> {
       // Offline with nothing saved yet. Keep whatever is already showing.
       if (mounted && stats == null) {
         setState(
-          () => error = "You're offline. Analytics will show once this "
+          () => error =
+              "You're offline. Analytics will show once this "
               'phone has been online.',
         );
       }
@@ -245,6 +246,7 @@ class _HomeProjectAnalyticsState extends State<HomeProjectAnalytics> {
             const _LoadingCard()
           else ...[
             FormStatusRingCard(
+              silk: true,
               stats: ProjectFormStats.of(_inRange),
               range: range,
               onRangeChanged: (r) => setState(() => range = r),
@@ -287,11 +289,12 @@ class _SectionCaption extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Text(
     text,
-    style: context.mono.labelLarge!.copyWith(
-      fontWeight: FontWeight.w700,
-      color: context.colors.muted,
-      letterSpacing: 1.5,
-    ),
+    // The login form's field-label style, as on the rest of Home.
+    style: silkText(
+      12.5,
+      FontWeight.w700,
+      SilkColors.navy,
+    ).copyWith(letterSpacing: 0.5),
   );
 }
 
@@ -654,11 +657,14 @@ class _Surface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Frosted, like every surface on the Home tab's silk background.
     return AppCard(
       onTap: onTap,
       padding: padding,
       radius: radius,
-      shadow: shadow,
+      color: SilkColors.surface,
+      borderColor: SilkColors.hairline,
+      shadow: shadow ?? SilkColors.surfaceShadow,
       child: child,
     );
   }

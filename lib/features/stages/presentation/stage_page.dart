@@ -203,7 +203,6 @@ class _StagePageState extends State<StagePage> {
         : const [];
 
     return Scaffold(
-      backgroundColor: context.colors.light,
       body: Column(
         children: [
           Container(

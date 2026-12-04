@@ -95,7 +95,6 @@ class _ProjectsPageState extends State<ProjectsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: context.colors.light,
       body: Column(
         children: [
           Container(

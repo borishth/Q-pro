@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -12,6 +11,7 @@ import '../../../core/network/session.dart';
 import '../../../core/storage/outbox_db.dart';
 import '../../../core/storage/outbox_sync.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/silk_theme.dart';
 import '../../welcome/presentation/welcome_page.dart';
 
 // ---------------- LOGIN SCREEN ----------------
@@ -181,7 +181,6 @@ class _LoginPageState extends State<LoginPage>
   /// dp. Tablets and other large screens keep the same pieces but cap their
   /// sizes (see [_tabletBreakpoint] and [_wideBreakpoint]).
   static const _designWidth = 390.0;
-  static const _designHeight = 844.0;
 
   /// A screen whose shorter side reaches this is treated as a tablet: the
   /// logo and form stop growing with it and sit centred together.
@@ -222,7 +221,7 @@ class _LoginPageState extends State<LoginPage>
           backgroundColor: _bgBottom,
           body: Stack(
             children: [
-              Positioned.fill(child: _SilkBackground(size: screen)),
+              Positioned.fill(child: SilkBackground(size: screen)),
               SafeArea(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
@@ -535,65 +534,6 @@ class _LoginPageState extends State<LoginPage>
   }
 }
 
-/// The page background: a soft vertical blue gradient with the design's
-/// translucent silk ribbons over it. The ribbons are the design's own SVG
-/// (drawn 396 x 850 from -4,-4 in the frame); the slight blur the design puts on them is applied here, since
-/// SVG filters don't render in Flutter.
-class _SilkBackground extends StatelessWidget {
-  const _SilkBackground({required this.size});
-
-  final Size size;
-
-  @override
-  Widget build(BuildContext context) {
-    var sx = size.width / _LoginPageState._designWidth;
-    var sy = size.height / _LoginPageState._designHeight;
-    var dx = 0.0;
-    var dy = 0.0;
-    // A phone's shape is close to the design frame's, so the art is laid
-    // out exactly as in the frame. A tablet's is not (and a sideways screen
-    // even less): there the art is scaled evenly to cover the screen and
-    // centred, so the ribbons keep their shape instead of being squashed.
-    if (size.shortestSide >= _LoginPageState._tabletBreakpoint) {
-      final scale = math.max(sx, sy);
-      dx = (size.width - _LoginPageState._designWidth * scale) / 2;
-      dy = (size.height - _LoginPageState._designHeight * scale) / 2;
-      sx = sy = scale;
-    }
-
-    return IgnorePointer(
-      child: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [_bgTop, _bgMiddle, _bgBottom],
-            stops: [0.0, 0.45, 1.0],
-          ),
-        ),
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Positioned(
-              left: dx - 4 * sx,
-              top: dy - 4 * sy,
-              width: 396 * sx,
-              height: 850 * sy,
-              child: ImageFiltered(
-                imageFilter: ImageFilter.blur(sigmaX: 1.5, sigmaY: 1.5),
-                child: SvgPicture.asset(
-                  'assets/images/login/silk_ribbons.svg',
-                  fit: BoxFit.fill,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 /// A design input: 54 tall, translucent white, light-blue hairline border,
 /// 12 radius, soft blue shadow, a 22px icon, then the text. Turns red while
 /// the credentials stand rejected, and takes a navy edge while focused.
@@ -813,17 +753,11 @@ class _LoginButtonState extends State<_LoginButton> {
   }
 }
 
-TextStyle _montserrat(double size, FontWeight weight, Color color) => TextStyle(
-  fontFamily: 'Montserrat',
-  fontSize: size,
-  fontWeight: weight,
-  color: color,
-);
+TextStyle _montserrat(double size, FontWeight weight, Color color) =>
+    silkText(size, weight, color);
 
-// Login-page palette, from the Figma design.
-const _bgTop = Color(0xFFE6F0FC);
-const _bgMiddle = Color(0xFFF6F9FE);
-const _bgBottom = Color(0xFFDDEAFA);
-const _navy = Color(0xFF0B2A55);
-const _ink = Color(0xFF1E2E4A);
-const _muted = Color(0xFF4A5873);
+// Login-page palette, from the Figma design (shared with the dashboard).
+const _bgBottom = SilkColors.bgBottom;
+const _navy = SilkColors.navy;
+const _ink = SilkColors.ink;
+const _muted = SilkColors.muted;

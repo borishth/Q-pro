@@ -142,6 +142,14 @@ class _WelcomePageState extends State<WelcomePage> {
                       },
                     ),
                     const SizedBox(height: 10),
+                    // The tagline of the slide in view, above its card,
+                    // fading with the swipe. Its line is always reserved so
+                    // the cards don't jump from slide to slide.
+                    AnimatedBuilder(
+                      animation: _pages,
+                      builder: (context, _) => _Tagline(page: _currentPage()),
+                    ),
+                    const SizedBox(height: 10),
                     Expanded(
                       child: PageView.builder(
                         controller: _pages,
@@ -165,13 +173,6 @@ class _WelcomePageState extends State<WelcomePage> {
                         ),
                       ),
                     ),
-                    // The tagline of the slide in view, fading with the
-                    // swipe. Its line is always reserved so the cards don't
-                    // jump in height from slide to slide.
-                    AnimatedBuilder(
-                      animation: _pages,
-                      builder: (context, _) => _Tagline(page: _currentPage()),
-                    ),
                     const SizedBox(height: 10),
                     Align(
                       alignment: Alignment.centerLeft,
@@ -181,7 +182,6 @@ class _WelcomePageState extends State<WelcomePage> {
                         onTap: _goTo,
                       ),
                     ),
-                    const SizedBox(height: 10),
                     _NextBar(
                       index: _index,
                       count: _slideCount,
@@ -322,17 +322,6 @@ class _TopBar extends StatelessWidget {
       height: 44,
       child: Row(
         children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Image.asset('assets/images/app_icon.png', fit: BoxFit.cover),
-          ),
-          const Spacer(),
           if (showSkip)
             TextButton(
               onPressed: onSkip,
@@ -390,7 +379,13 @@ class _Slide extends StatelessWidget {
     required this.badge,
     required this.title,
     required this.child,
+    this.titleGap = 14,
+    this.contentGap = 10,
   });
+
+  /// Space above the title, and between the title and [child].
+  final double titleGap;
+  final double contentGap;
 
   /// SVG file name in [_icons], drawn 26 x 26 in the tile.
   final String icon;
@@ -434,7 +429,7 @@ class _Slide extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _SlideHeader(icon: icon, badge: badge),
-                    const SizedBox(height: 14),
+                    SizedBox(height: titleGap),
                     Text(
                       title,
                       style: _sora(
@@ -443,7 +438,7 @@ class _Slide extends StatelessWidget {
                         _navy,
                       ).copyWith(height: 1.18),
                     ),
-                    const SizedBox(height: 10),
+                    SizedBox(height: contentGap),
                     child,
                   ],
                 ),
@@ -546,6 +541,9 @@ class _AboutSlide extends StatelessWidget {
       icon: 'qp-verified',
       badge: 'INTELLIGENT QUALITY MANAGEMENT',
       title: 'Quality Management.\nReimagined.',
+      // The first card is roomier than the others, as in the design.
+      titleGap: 44,
+      contentGap: 40,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -554,7 +552,7 @@ class _AboutSlide extends StatelessWidget {
             'technical knowledge and AI-assisted guidance within a unified '
             'digital platform.',
           ),
-          SizedBox(height: 12),
+          SizedBox(height: 34),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/silk_theme.dart';
 import '../project_forms.dart';
 import 'project_overview_page.dart';
 
@@ -32,9 +33,14 @@ class FormStatusRingCard extends StatefulWidget {
     this.onOpen,
     this.range = StatsRange.all,
     this.onRangeChanged,
+    this.silk = false,
   });
 
   final ProjectFormStats stats;
+
+  /// Draw the card in the login screen's Silk Ribbon look (frosted white,
+  /// navy Montserrat), for screens laid on [SilkBackground].
+  final bool silk;
 
   /// Set on the home screen (all projects): the header reads "Across n
   /// projects" and the footer shows the project count. Left null on a
@@ -99,6 +105,19 @@ class _FormStatusRingCardState extends State<FormStatusRingCard>
     final rate = s.total == 0 ? 0.0 : s.completed / s.total;
     final ratePct = (rate * 100).round();
 
+    return _LookScope(
+      silk: widget.silk,
+      child: Builder(builder: (context) => _build(context, s, rate, ratePct)),
+    );
+  }
+
+  Widget _build(
+    BuildContext context,
+    ProjectFormStats s,
+    double rate,
+    int ratePct,
+  ) {
+    final look = _Look.of(context);
     return _RingSurface(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.lg,
@@ -118,8 +137,8 @@ class _FormStatusRingCardState extends State<FormStatusRingCard>
                   children: [
                     Text(
                       'Form status',
-                      style: context.text.titleSmall!.copyWith(
-                        color: context.colors.heading,
+                      style: look.font(
+                        context.text.titleSmall!.copyWith(color: look.heading),
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -127,9 +146,11 @@ class _FormStatusRingCardState extends State<FormStatusRingCard>
                       widget.projectCount != null
                           ? 'Across ${widget.projectCount} projects'
                           : 'Every form in this project',
-                      style: context.text.labelLarge!.copyWith(
-                        color: context.colors.muted,
-                        fontWeight: FontWeight.w400,
+                      style: look.font(
+                        context.text.labelLarge!.copyWith(
+                          color: look.muted,
+                          fontWeight: FontWeight.w400,
+                        ),
                       ),
                     ),
                   ],
@@ -156,7 +177,7 @@ class _FormStatusRingCardState extends State<FormStatusRingCard>
                       animation: _sweep,
                       builder: (context, _) => CustomPaint(
                         painter: _RingPainter(
-                          track: context.colors.light,
+                          track: look.track,
                           progress: _sweep.value,
                           stroke: 14,
                           parts: [
@@ -171,14 +192,16 @@ class _FormStatusRingCardState extends State<FormStatusRingCard>
                             children: [
                               Text(
                                 '${(s.total * _sweep.value).round()}',
-                                style: context.text.displayMedium!.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  color: context.colors.ink,
-                                  letterSpacing: -1,
-                                  height: 1.05,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
+                                style: look.font(
+                                  context.text.displayMedium!.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    color: look.ink,
+                                    letterSpacing: -1,
+                                    height: 1.05,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
                                 ),
                               ),
                               const SizedBox(height: 2),
@@ -186,10 +209,12 @@ class _FormStatusRingCardState extends State<FormStatusRingCard>
                                 widget.range == StatsRange.all
                                     ? 'TOTAL FORMS'
                                     : 'ACTIVE FORMS',
-                                style: context.mono.labelSmall!.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: context.colors.muted,
-                                  letterSpacing: 1.2,
+                                style: look.font(
+                                  context.mono.labelSmall!.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: look.muted,
+                                    letterSpacing: 1.2,
+                                  ),
                                 ),
                               ),
                             ],
@@ -237,7 +262,7 @@ class _FormStatusRingCardState extends State<FormStatusRingCard>
             ],
           ),
           const SizedBox(height: AppSpacing.lg),
-          Divider(height: 1, thickness: 1, color: context.colors.border),
+          Divider(height: 1, thickness: 1, color: look.border),
           const SizedBox(height: AppSpacing.lg),
           // Footer: two key figures side by side.
           IntrinsicHeight(
@@ -273,7 +298,7 @@ class _FormStatusRingCardState extends State<FormStatusRingCard>
                 VerticalDivider(
                   width: AppSpacing.xl,
                   thickness: 1,
-                  color: context.colors.border,
+                  color: look.border,
                 ),
                 Expanded(
                   child: Semantics(
@@ -319,25 +344,30 @@ class _Kpi extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = _Look.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           label,
-          style: context.mono.labelMedium!.copyWith(
-            fontWeight: FontWeight.w700,
-            color: context.colors.muted,
-            letterSpacing: 1.2,
+          style: look.font(
+            context.mono.labelMedium!.copyWith(
+              fontWeight: FontWeight.w700,
+              color: look.muted,
+              letterSpacing: 1.2,
+            ),
           ),
         ),
         const SizedBox(height: AppSpacing.xs),
         Text(
           value,
-          style: context.text.headlineSmall!.copyWith(
-            fontWeight: FontWeight.w800,
-            color: context.colors.ink,
-            height: 1.1,
-            fontFeatures: const [FontFeature.tabularFigures()],
+          style: look.font(
+            context.text.headlineSmall!.copyWith(
+              fontWeight: FontWeight.w800,
+              color: look.ink,
+              height: 1.1,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ),
         const SizedBox(height: AppSpacing.xs),
@@ -348,9 +378,7 @@ class _Kpi extends StatelessWidget {
               height: 4,
               child: Stack(
                 children: [
-                  Positioned.fill(
-                    child: ColoredBox(color: context.colors.light),
-                  ),
+                  Positioned.fill(child: ColoredBox(color: look.track)),
                   FractionallySizedBox(
                     widthFactor: progress!.clamp(0.0, 1.0),
                     heightFactor: 1,
@@ -366,9 +394,11 @@ class _Kpi extends StatelessWidget {
           caption,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: context.text.labelLarge!.copyWith(
-            color: context.colors.muted,
-            fontWeight: FontWeight.w500,
+          style: look.font(
+            context.text.labelLarge!.copyWith(
+              color: look.muted,
+              fontWeight: FontWeight.w500,
+            ),
           ),
         ),
       ],
@@ -410,88 +440,97 @@ class _LegendRow extends StatelessWidget {
   Widget _content(double share) {
     return AnimatedBuilder(
       animation: grow,
-      builder: (context, _) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: color,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.text.bodySmall!.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: context.colors.text,
+      builder: (context, _) {
+        final look = _Look.of(context);
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: color,
+                      shape: BoxShape.circle,
                     ),
                   ),
-                ),
-                Text(
-                  '${(count * grow.value).round()}',
-                  style: context.text.bodyLarge!.copyWith(
-                    fontWeight: FontWeight.w800,
-                    color: context.colors.ink,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.xs + 2),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                    child: SizedBox(
-                      height: 5,
-                      child: Stack(
-                        children: [
-                          Positioned.fill(
-                            child: ColoredBox(color: context.colors.light),
-                          ),
-                          FractionallySizedBox(
-                            widthFactor: (share * grow.value).clamp(0.0, 1.0),
-                            heightFactor: 1,
-                            child: ColoredBox(color: color),
-                          ),
-                        ],
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: look.font(
+                        context.text.bodySmall!.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: look.text,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                SizedBox(
-                  width: 40,
-                  child: Text(
-                    '${(share * 100 * grow.value).round()}%',
-                    textAlign: TextAlign.right,
-                    textHeightBehavior: const TextHeightBehavior(
-                      applyHeightToFirstAscent: false,
-                      applyHeightToLastDescent: false,
-                    ),
-                    style: context.mono.labelMedium!.copyWith(
-                      color: context.colors.muted,
-                      fontWeight: FontWeight.w500,
-                      height: 1,
+                  Text(
+                    '${(count * grow.value).round()}',
+                    style: look.font(
+                      context.text.bodyLarge!.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: look.ink,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.xs + 2),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                      child: SizedBox(
+                        height: 5,
+                        child: Stack(
+                          children: [
+                            Positioned.fill(
+                              child: ColoredBox(color: look.track),
+                            ),
+                            FractionallySizedBox(
+                              widthFactor: (share * grow.value).clamp(0.0, 1.0),
+                              heightFactor: 1,
+                              child: ColoredBox(color: color),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 40,
+                    child: Text(
+                      '${(share * 100 * grow.value).round()}%',
+                      textAlign: TextAlign.right,
+                      textHeightBehavior: const TextHeightBehavior(
+                        applyHeightToFirstAscent: false,
+                        applyHeightToLastDescent: false,
+                      ),
+                      style: look.font(
+                        context.mono.labelMedium!.copyWith(
+                          color: look.muted,
+                          fontWeight: FontWeight.w500,
+                          height: 1,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -582,6 +621,7 @@ class _RangeChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = _Look.of(context);
     final chip = Container(
       padding: EdgeInsets.fromLTRB(
         AppSpacing.sm,
@@ -590,27 +630,25 @@ class _RangeChip extends StatelessWidget {
         AppSpacing.xs,
       ),
       decoration: BoxDecoration(
-        color: context.colors.light,
+        color: look.chipFill,
         borderRadius: BorderRadius.circular(AppRadius.sm),
-        border: Border.all(color: context.colors.border),
+        border: Border.all(color: look.border),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
             range.label.toUpperCase(),
-            style: context.mono.labelSmall!.copyWith(
-              fontWeight: FontWeight.w700,
-              color: context.colors.ink,
-              letterSpacing: 1,
+            style: look.font(
+              context.mono.labelSmall!.copyWith(
+                fontWeight: FontWeight.w700,
+                color: look.ink,
+                letterSpacing: 1,
+              ),
             ),
           ),
           if (onChanged != null)
-            Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 15,
-              color: context.colors.ink,
-            ),
+            Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: look.ink),
         ],
       ),
     );
@@ -623,11 +661,11 @@ class _RangeChip extends StatelessWidget {
       onSelected: change,
       position: PopupMenuPosition.under,
       offset: const Offset(0, 6),
-      color: context.colors.card,
+      color: look.silk ? AppColors.white : context.colors.card,
       elevation: 6,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadius.md),
-        side: BorderSide(color: context.colors.border),
+        side: BorderSide(color: look.border),
       ),
       itemBuilder: (context) => [
         for (final r in StatsRange.values)
@@ -639,13 +677,13 @@ class _RangeChip extends StatelessWidget {
                 Expanded(
                   child: Text(
                     r.label,
-                    style: context.text.bodyMedium!.copyWith(
-                      fontWeight: r == range
-                          ? FontWeight.w700
-                          : FontWeight.w500,
-                      color: r == range
-                          ? context.colors.ink
-                          : context.colors.text,
+                    style: look.font(
+                      context.text.bodyMedium!.copyWith(
+                        fontWeight: r == range
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: r == range ? look.ink : look.text,
+                      ),
                     ),
                   ),
                 ),
@@ -653,7 +691,7 @@ class _RangeChip extends StatelessWidget {
                   Icon(
                     Icons.check_rounded,
                     size: 18,
-                    color: context.colors.orange2,
+                    color: look.silk ? SilkColors.navy : context.colors.orange2,
                   ),
               ],
             ),
@@ -695,13 +733,63 @@ class _RingSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: padding,
-      decoration: BoxDecoration(
-        color: context.colors.card,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: context.colors.border),
-        boxShadow: context.colors.softShadow,
-      ),
+      decoration: _Look.of(context).silk
+          ? silkSurface(radius: AppRadius.lg)
+          : BoxDecoration(
+              color: context.colors.card,
+              borderRadius: BorderRadius.circular(AppRadius.lg),
+              border: Border.all(color: context.colors.border),
+              boxShadow: context.colors.softShadow,
+            ),
       child: child,
+    );
+  }
+}
+
+/// Which look the card's pieces draw in, set once by [FormStatusRingCard].
+class _LookScope extends InheritedWidget {
+  const _LookScope({required this.silk, required super.child});
+
+  final bool silk;
+
+  @override
+  bool updateShouldNotify(_LookScope old) => old.silk != silk;
+}
+
+/// The card's colours and type, either the app theme's or the Silk Ribbon
+/// look's. The three status colours are data colours and stay the same in
+/// both.
+class _Look {
+  const _Look._(this.silk, this._p);
+
+  factory _Look.of(BuildContext context) => _Look._(
+    context.dependOnInheritedWidgetOfExactType<_LookScope>()?.silk ?? false,
+    context.colors,
+  );
+
+  final bool silk;
+  final AppPalette _p;
+
+  Color get heading => silk ? SilkColors.navy : _p.heading;
+  Color get ink => silk ? SilkColors.navy : _p.ink;
+  Color get text => silk ? SilkColors.ink : _p.text;
+  Color get muted => silk ? SilkColors.muted : _p.muted;
+  Color get border => silk ? SilkColors.hairline : _p.border;
+  Color get track => silk ? const Color(0xFFE8EFF8) : _p.light;
+  Color get chipFill => silk ? AppColors.white : _p.light;
+
+  /// In the silk look every label is Montserrat, as on the login screen,
+  /// held to its bundled 500-700 weights.
+  TextStyle font(TextStyle s) {
+    if (!silk) return s;
+    final w = s.fontWeight ?? FontWeight.w500;
+    return s.copyWith(
+      fontFamily: 'Montserrat',
+      fontWeight: w.value > 700
+          ? FontWeight.w700
+          : w.value < 500
+          ? FontWeight.w500
+          : w,
     );
   }
 }

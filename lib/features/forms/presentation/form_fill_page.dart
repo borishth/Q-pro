@@ -3165,7 +3165,6 @@ class _FormFillPageState extends State<FormFillPage>
         if (!didPop) _saveLocallyAndLeave();
       },
       child: Scaffold(
-        backgroundColor: context.colors.light,
         body: Column(
           children: [
             Container(

@@ -100,7 +100,6 @@ class _HierarchyPageState extends State<HierarchyPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: context.colors.light,
       body: Column(
         children: [
           Container(

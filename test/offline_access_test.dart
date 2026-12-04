@@ -12,6 +12,7 @@ import 'package:q_pro/core/sync/prefetch_service.dart';
 import 'package:q_pro/core/theme/app_theme.dart';
 import 'package:q_pro/features/home/presentation/home_project_analytics.dart';
 import 'package:q_pro/features/projects/models/project.dart';
+import 'package:q_pro/features/projects/presentation/form_status_ring_card.dart';
 import 'package:q_pro/features/projects/presentation/project_overview_page.dart';
 import 'package:q_pro/features/projects/project_forms.dart';
 import 'package:q_pro/features/projects/project_forms_source.dart';
@@ -410,6 +411,38 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Ravi Kumar'), findsOneWidget);
+
+    // No saved role (not a superadmin): the ring is hidden, the Forms
+    // card still shows.
+    expect(find.byType(FormStatusRingCard), findsNothing);
+    expect(find.text('OVERVIEW'), findsNothing);
+    expect(find.text('Forms'), findsOneWidget);
+
+    // A superadmin sees it.
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(
+      () => OutboxDatabase.instance.cachePut('me', {
+        'user': 'admin@example.com',
+        'full_name': 'Admin',
+        'is_superadmin': true,
+        'is_project_admin': false,
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: ProjectOverviewPage(project: _project),
+      ),
+    );
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byType(FormStatusRingCard), findsOneWidget);
+    expect(find.text('OVERVIEW'), findsOneWidget);
+    expect(server.calls, isEmpty);
     await tester.pumpWidget(const SizedBox());
   });
 }

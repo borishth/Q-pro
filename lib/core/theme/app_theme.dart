@@ -1,8 +1,10 @@
-import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageTransitionsBuilder;
+import 'package:cupertino_ui/cupertino_ui.dart'
+    show CupertinoPageTransitionsBuilder;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import 'app_colors.dart';
+import 'silk_theme.dart';
 
 /// The app's two themes, light and dark, built from the same recipe so
 /// every component looks the same in both. `QCloneApp` passes them to
@@ -78,14 +80,35 @@ class AppTheme {
       ],
       fontFamily: fontSans,
       // Native-feeling page transitions: Zoom on Android, the iOS slide
-      // (with swipe-back) on iPhone.
-      pageTransitionsTheme: const PageTransitionsTheme(
-        builders: {
-          TargetPlatform.android: ZoomPageTransitionsBuilder(),
-          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-        },
-      ),
+      // (with swipe-back) on iPhone. In light mode every page sits on the
+      // login's silk background (see SilkPageTransitionsBuilder).
+      pageTransitionsTheme: brightness == Brightness.light
+          ? const PageTransitionsTheme(
+              builders: {
+                TargetPlatform.android: SilkPageTransitionsBuilder(
+                  ZoomPageTransitionsBuilder(),
+                ),
+                TargetPlatform.iOS: SilkPageTransitionsBuilder(
+                  CupertinoPageTransitionsBuilder(),
+                ),
+                TargetPlatform.macOS: SilkPageTransitionsBuilder(
+                  CupertinoPageTransitionsBuilder(),
+                ),
+                TargetPlatform.linux: SilkPageTransitionsBuilder(
+                  ZoomPageTransitionsBuilder(),
+                ),
+                TargetPlatform.windows: SilkPageTransitionsBuilder(
+                  ZoomPageTransitionsBuilder(),
+                ),
+              },
+            )
+          : const PageTransitionsTheme(
+              builders: {
+                TargetPlatform.android: ZoomPageTransitionsBuilder(),
+                TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+                TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+              },
+            ),
       colorScheme: ColorScheme.fromSeed(
         seedColor: p.orange,
         brightness: brightness,
@@ -102,7 +125,11 @@ class AppTheme {
         error: AppColors.red,
         onError: AppColors.white,
       ),
-      scaffoldBackgroundColor: p.light,
+      // Light: transparent, so the silk background each route is wrapped
+      // in shows through every Scaffold that doesn't paint its own.
+      scaffoldBackgroundColor: brightness == Brightness.light
+          ? Colors.transparent
+          : p.light,
       canvasColor: p.light,
       cardColor: p.card,
       dividerColor: p.border,

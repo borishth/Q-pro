@@ -1,10 +1,12 @@
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../theme/app_colors.dart';
+import '../theme/silk_theme.dart';
 import 'scale_button.dart';
 
 /// Floating frosted-glass pill nav bar. Purely presentational — the caller
@@ -34,6 +36,15 @@ class FloatingBottomNavBar extends StatelessWidget {
   /// options are readable without tapping each one.
   final bool showLabels;
 
+  /// Fill of the current item's capsule in light mode. Defaults to
+  /// [AppColors.navCapsule].
+  final Color? capsuleColor;
+
+  /// Draw the bar in the login screen's Silk Ribbon look (frosted white,
+  /// light-blue hairline, navy capsule, Montserrat), for screens laid on
+  /// [SilkBackground]. Overrides [capsuleColor] and ignores dark mode.
+  final bool silk;
+
   const FloatingBottomNavBar({
     super.key,
     required this.currentIndex,
@@ -43,16 +54,18 @@ class FloatingBottomNavBar extends StatelessWidget {
     this.badgeColor = AppColors.red,
     this.items = dashboardNavItems,
     this.showLabels = false,
+    this.capsuleColor,
+    this.silk = false,
   });
 
-  /// Calendar, Services (the project list), Home, Drafts. (Analytics is a
-  /// section of the home screen, reached from the side menu, so it has no
-  /// tab.)
+  /// Home, Services (the project list), Chatboard, Drafts. (Analytics and
+  /// Calendar live on the home screen — Analytics as a section, Calendar as
+  /// a Your Workspace tile — so they have no tab.)
   static const dashboardNavItems = [
     FloatingNavItem(
-      icon: Icons.calendar_month_outlined,
-      activeIcon: Icons.calendar_month_rounded,
-      label: 'Calendar',
+      icon: Icons.home_outlined,
+      activeIcon: Icons.home_rounded,
+      label: 'Home',
     ),
     FloatingNavItem(
       icon: Icons.apartment_outlined,
@@ -60,9 +73,10 @@ class FloatingBottomNavBar extends StatelessWidget {
       label: 'Services',
     ),
     FloatingNavItem(
-      icon: Icons.home_outlined,
-      activeIcon: Icons.home_rounded,
-      label: 'Home',
+      icon: Icons.send_outlined,
+      activeIcon: Icons.send_rounded,
+      svgAsset: 'assets/images/paper-plane.svg',
+      label: 'Chatboard',
     ),
     FloatingNavItem(
       icon: Icons.pending_actions_outlined,
@@ -73,6 +87,19 @@ class FloatingBottomNavBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dark = context.isDark && !silk;
+    final capsule = silk
+        ? SilkColors.navy
+        : dark
+        ? AppColors.white
+        : (capsuleColor ?? AppColors.navCapsule);
+    final onCapsule = dark ? const Color(0xFF0F172A) : AppColors.white;
+    final idle = silk
+        ? SilkColors.muted
+        : dark
+        ? const Color(0xFF94A3B8)
+        : AppColors.navIcon;
+
     return Container(
       color: Colors.transparent,
       child: SafeArea(
@@ -85,26 +112,36 @@ class FloatingBottomNavBar extends StatelessWidget {
             child: BackdropFilter(
               filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
               child: Container(
-                decoration: BoxDecoration(
-                  // Frosted white glass; dark capsule for the current item.
-                  color: context.isDark
-                      ? AppColors.white.withValues(alpha: 0.08)
-                      : AppColors.white.withValues(alpha: 0.32),
-                  borderRadius: BorderRadius.circular(36),
-                  border: Border.all(
-                    color: AppColors.white.withValues(
-                      alpha: context.isDark ? 0.14 : 0.50,
-                    ),
-                    width: 1.2,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.05),
-                      blurRadius: 24,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
-                ),
+                decoration: silk
+                    // The login inputs' frosted white, a touch more see-
+                    // through so the page shows under the blur.
+                    ? BoxDecoration(
+                        color: AppColors.white.withValues(alpha: 0.78),
+                        borderRadius: BorderRadius.circular(36),
+                        border: Border.all(color: SilkColors.hairline),
+                        boxShadow: SilkColors.surfaceShadow,
+                      )
+                    : BoxDecoration(
+                        // Frosted white glass; dark capsule for the current
+                        // item.
+                        color: dark
+                            ? AppColors.white.withValues(alpha: 0.08)
+                            : AppColors.white.withValues(alpha: 0.32),
+                        borderRadius: BorderRadius.circular(36),
+                        border: Border.all(
+                          color: AppColors.white.withValues(
+                            alpha: dark ? 0.14 : 0.50,
+                          ),
+                          width: 1.2,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.05),
+                            blurRadius: 24,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
+                      ),
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -115,195 +152,183 @@ class FloatingBottomNavBar extends StatelessWidget {
                     final item = items[index];
 
                     final count = counts[index];
-                    // Flexible: on a narrow phone the items shrink (the
-                    // label clips) instead of overflowing the pill.
-                    return Flexible(
-                      child: Semantics(
-                        button: true,
-                        selected: isSelected,
-                        label: count == null
-                            ? item.label
-                            : '${item.label}, $count',
-                        excludeSemantics: true,
-                        child: ScaleButton(
-                          onTap: () => onTap(index),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            child: Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                Positioned.fill(
-                                  child: AnimatedScale(
-                                    scale: isSelected ? 1.0 : 0.3,
+                    // The current item takes the room its label needs; the
+                    // others keep their icon's width. Flexible: on a narrow
+                    // phone the current label clips instead of overflowing
+                    // the pill. With captions on, all items share the room.
+                    final Widget button = Semantics(
+                      button: true,
+                      selected: isSelected,
+                      label: count == null
+                          ? item.label
+                          : '${item.label}, $count',
+                      excludeSemantics: true,
+                      child: ScaleButton(
+                        onTap: () => onTap(index),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Positioned.fill(
+                                child: AnimatedScale(
+                                  scale: isSelected ? 1.0 : 0.3,
+                                  duration: const Duration(milliseconds: 400),
+                                  curve: const _ClampedCurve(
+                                    Cubic(0.34, 1.56, 0.64, 1.0),
+                                  ),
+                                  child: AnimatedOpacity(
+                                    opacity: isSelected ? 1.0 : 0.0,
                                     duration: const Duration(milliseconds: 400),
-                                    curve: const _ClampedCurve(
-                                      Cubic(0.34, 1.56, 0.64, 1.0),
-                                    ),
-                                    child: AnimatedOpacity(
-                                      opacity: isSelected ? 1.0 : 0.0,
-                                      duration: const Duration(
-                                        milliseconds: 400,
-                                      ),
-                                      curve: Curves.easeOut,
-                                      child: Container(
-                                        decoration: BoxDecoration(
-                                          color: context.isDark
-                                              ? AppColors.white
-                                              : AppColors.navCapsule,
-                                          borderRadius: BorderRadius.circular(
-                                            30,
-                                          ),
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: const Color(0xFF0F172A)
-                                                  .withValues(alpha: 0.20),
-                                              blurRadius: 10,
-                                              offset: const Offset(0, 4),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Padding(
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: stacked ? 10 : 14,
-                                    vertical: stacked ? 2 : 8,
-                                  ),
-                                  child: Flex(
-                                    direction: stacked
-                                        ? Axis.vertical
-                                        : Axis.horizontal,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Stack(
-                                        clipBehavior: Clip.none,
-                                        children: [
-                                          AnimatedSwitcher(
-                                            duration: const Duration(
-                                              milliseconds: 250,
-                                            ),
-                                            transitionBuilder:
-                                                (child, animation) =>
-                                                    ScaleTransition(
-                                                      scale: animation,
-                                                      child: child,
-                                                    ),
-                                            child: Icon(
-                                              isSelected
-                                                  ? item.activeIcon
-                                                  : item.icon,
-                                              key: ValueKey(
-                                                '${item.label}_$isSelected',
-                                              ),
-                                              color: isSelected
-                                                  ? (context.isDark
-                                                        ? const Color(
+                                    curve: Curves.easeOut,
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        color: capsule,
+                                        borderRadius: BorderRadius.circular(30),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color:
+                                                (silk
+                                                        ? SilkColors.navy
+                                                        : const Color(
                                                             0xFF0F172A,
-                                                          )
-                                                        : AppColors.white)
-                                                  : (context.isDark
-                                                        ? const Color(
-                                                            0xFF94A3B8,
-                                                          )
-                                                        : AppColors.navIcon),
-                                              size: 22,
-                                            ),
+                                                          ))
+                                                    .withValues(
+                                                      alpha: silk ? 0.28 : 0.20,
+                                                    ),
+                                            blurRadius: 10,
+                                            offset: const Offset(0, 4),
                                           ),
-                                          if (badges[index] != null)
-                                            Positioned(
-                                              right: -6,
-                                              top: -5,
-                                              child: _CountBadge(
-                                                count: badges[index]!,
-                                                color: badgeColor,
-                                              ),
-                                            ),
-                                          if (count != null)
-                                            Positioned(
-                                              right: -8,
-                                              top: -6,
-                                              child: _BadgePill(
-                                                value: count,
-                                                color: badgeColor,
-                                              ),
-                                            ),
                                         ],
                                       ),
-                                      Flexible(
-                                        child: AnimatedOpacity(
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: stacked ? 10 : 14,
+                                  vertical: stacked ? 2 : 8,
+                                ),
+                                child: Flex(
+                                  direction: stacked
+                                      ? Axis.vertical
+                                      : Axis.horizontal,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        AnimatedSwitcher(
                                           duration: const Duration(
-                                            milliseconds: 300,
+                                            milliseconds: 250,
                                           ),
-                                          curve: Curves.ease,
-                                          opacity: isSelected || stacked
-                                              ? 1.0
-                                              : 0.0,
-                                          child: ClipRect(
-                                            child: AnimatedAlign(
-                                              duration: const Duration(
-                                                milliseconds: 450,
-                                              ),
-                                              curve: const _ClampedCurve(
-                                                Cubic(0.34, 1.56, 0.64, 1.0),
-                                              ),
-                                              alignment: stacked
-                                                  ? Alignment.center
-                                                  : Alignment.centerLeft,
-                                              widthFactor: isSelected || stacked
-                                                  ? 1.0
-                                                  : 0.0,
-                                              child: Padding(
-                                                padding: stacked
-                                                    ? const EdgeInsets.only(
-                                                        top: 3,
-                                                      )
-                                                    : const EdgeInsets.only(
-                                                        left: 6.0,
-                                                      ),
-                                                child: Text(
-                                                  item.label,
-                                                  maxLines: 1,
-                                                  softWrap: false,
-                                                  overflow: TextOverflow.clip,
-                                                  style: context.text.bodyLarge!
-                                                      .copyWith(
-                                                        fontSize: stacked
-                                                            ? 10
-                                                            : 13,
-                                                        fontWeight: stacked
-                                                            ? FontWeight.w700
-                                                            : FontWeight.w800,
-                                                        color: stacked
-                                                            ? (context.isDark
-                                                                  ? const Color(
-                                                                      0xFF94A3B8,
-                                                                    )
-                                                                  : AppColors
-                                                                        .navIcon)
-                                                            : (context.isDark
-                                                                  ? const Color(
-                                                                      0xFF0F172A,
-                                                                    )
-                                                                  : Colors
-                                                                        .white),
-                                                      ),
-                                                ),
+                                          transitionBuilder:
+                                              (child, animation) =>
+                                                  ScaleTransition(
+                                                    scale: animation,
+                                                    child: child,
+                                                  ),
+                                          child: _NavIcon(
+                                            key: ValueKey(
+                                              '${item.label}_$isSelected',
+                                            ),
+                                            item: item,
+                                            selected: isSelected,
+                                            color: isSelected
+                                                ? onCapsule
+                                                : idle,
+                                          ),
+                                        ),
+                                        if (badges[index] != null)
+                                          Positioned(
+                                            right: -6,
+                                            top: -5,
+                                            child: _CountBadge(
+                                              count: badges[index]!,
+                                              color: badgeColor,
+                                            ),
+                                          ),
+                                        if (count != null)
+                                          Positioned(
+                                            right: -8,
+                                            top: -6,
+                                            child: _BadgePill(
+                                              value: count,
+                                              color: badgeColor,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    Flexible(
+                                      child: AnimatedOpacity(
+                                        duration: const Duration(
+                                          milliseconds: 300,
+                                        ),
+                                        curve: Curves.ease,
+                                        opacity: isSelected || stacked
+                                            ? 1.0
+                                            : 0.0,
+                                        child: ClipRect(
+                                          child: AnimatedAlign(
+                                            duration: const Duration(
+                                              milliseconds: 450,
+                                            ),
+                                            curve: const _ClampedCurve(
+                                              Cubic(0.34, 1.56, 0.64, 1.0),
+                                            ),
+                                            alignment: stacked
+                                                ? Alignment.center
+                                                : Alignment.centerLeft,
+                                            widthFactor: isSelected || stacked
+                                                ? 1.0
+                                                : 0.0,
+                                            child: Padding(
+                                              padding: stacked
+                                                  ? const EdgeInsets.only(
+                                                      top: 3,
+                                                    )
+                                                  : const EdgeInsets.only(
+                                                      left: 6.0,
+                                                    ),
+                                              child: Text(
+                                                item.label,
+                                                maxLines: 1,
+                                                softWrap: false,
+                                                overflow: TextOverflow.clip,
+                                                style: context.text.bodyLarge!
+                                                    .copyWith(
+                                                      fontFamily: silk
+                                                          ? 'Montserrat'
+                                                          : null,
+                                                      fontSize: stacked
+                                                          ? 10
+                                                          : 13,
+                                                      fontWeight:
+                                                          stacked || silk
+                                                          ? FontWeight.w700
+                                                          : FontWeight.w800,
+                                                      color: stacked
+                                                          ? idle
+                                                          : onCapsule,
+                                                    ),
                                               ),
                                             ),
                                           ),
                                         ),
                                       ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
                     );
+                    return isSelected || showLabels
+                        ? Flexible(child: button)
+                        : button;
                   }),
                 ),
               ),
@@ -312,6 +337,34 @@ class FloatingBottomNavBar extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// An item's 22 px icon: its SVG when it has one, else the Material icon.
+class _NavIcon extends StatelessWidget {
+  const _NavIcon({
+    super.key,
+    required this.item,
+    required this.selected,
+    required this.color,
+  });
+
+  final FloatingNavItem item;
+  final bool selected;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final svg = item.svgAsset;
+    if (svg != null) {
+      return SvgPicture.asset(
+        svg,
+        width: 22,
+        height: 22,
+        colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+      );
+    }
+    return Icon(selected ? item.activeIcon : item.icon, color: color, size: 22);
   }
 }
 
@@ -379,9 +432,14 @@ class FloatingNavItem {
   final IconData activeIcon;
   final String label;
 
+  /// An SVG drawn instead of [icon]/[activeIcon] (tinted to the item's
+  /// colour), for icons that aren't in Material's set.
+  final String? svgAsset;
+
   const FloatingNavItem({
     required this.icon,
     required this.activeIcon,
     required this.label,
+    this.svgAsset,
   });
 }

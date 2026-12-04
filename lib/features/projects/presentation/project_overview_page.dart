@@ -104,9 +104,24 @@ class _ProjectOverviewPageState extends State<ProjectOverviewPage> {
 
   StatsRange range = StatsRange.all;
 
+  /// The form-status ring is for superadmins only. False until the role is
+  /// known, so other accounts never see it flash in.
+  bool isSuperadmin = false;
+
+  /// Reads the role from this device's saved copy, which the dashboard
+  /// writes when it loads: no extra request, and it works offline. No saved
+  /// copy keeps the ring hidden.
+  Future<void> _loadRole() async {
+    try {
+      final me = await infrive.cachedMe();
+      if (mounted) setState(() => isSuperadmin = me?.isSuperadmin == true);
+    } catch (_) {}
+  }
+
   @override
   void initState() {
     super.initState();
+    _loadRole();
     fetchStats();
     _fetchMembers();
   }
@@ -158,7 +173,6 @@ class _ProjectOverviewPageState extends State<ProjectOverviewPage> {
 
     final s = stats;
     return Scaffold(
-      backgroundColor: context.colors.light,
       // The forms list's floating status pill, with nothing picked yet:
       // each option opens the list on that tab.
       extendBody: true,
@@ -224,11 +238,15 @@ class _ProjectOverviewPageState extends State<ProjectOverviewPage> {
                 ),
                 children: [
                   _ProjectHeaderCard(project: project, index: widget.index),
-                  const _SectionLabel('OVERVIEW'),
-                  if (errorMessage != null)
-                    _StatsError(onRetry: fetchStats)
-                  else
-                    _buildStats(),
+                  // The counts still load for everyone: the Forms and
+                  // Approval cards below show them.
+                  if (isSuperadmin) ...[
+                    const _SectionLabel('OVERVIEW'),
+                    if (errorMessage != null)
+                      _StatsError(onRetry: fetchStats)
+                    else
+                      _buildStats(),
+                  ],
                   const _SectionLabel('MEMBERS'),
                   _MembersCard(
                     members: members,

@@ -216,7 +216,6 @@ class _ProjectFormsPageState extends State<ProjectFormsPage> {
     final visible = searched.where((e) => e.listStatus == _tab).toList();
 
     return Scaffold(
-      backgroundColor: context.colors.light,
       // The status pill floats over the list, like the dashboard's nav bar.
       extendBody: true,
       bottomNavigationBar: isLoading || errorMessage != null
