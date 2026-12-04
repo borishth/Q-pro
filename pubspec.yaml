@@ -47,6 +47,8 @@ dependencies:
   # external browser would send, so the bytes are fetched then opened.
   open_filex: ^4.7.0
   google_fonts: ^6.2.1
+  # The login screen's icons, used as the exact SVGs from its Figma design.
+  flutter_svg: ^2.3.0
   intl: ^0.20.3
 
   # Geotagged photos: position + reverse-geocoded place name burned into
@@ -141,10 +143,22 @@ flutter:
           weight: 600
         - asset: assets/fonts/IBMPlexSans-Bold.ttf
           weight: 700
+    # The login screen's typeface, from its Figma design. Same SIL Open
+    # Font License; licence beside it.
+    - family: Montserrat
+      fonts:
+        - asset: assets/fonts/Montserrat-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Montserrat-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Montserrat-Bold.ttf
+          weight: 700
 
   # To add assets to your application, add an assets section, like this:
   assets:
     - assets/images/
+    - assets/images/login/
+    - assets/images/welcome/
     - assets/models/
 
   # An image asset can refer to one or more resolution-specific "variants", see

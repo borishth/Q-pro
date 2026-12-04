@@ -13,7 +13,7 @@ class Question {
     this.help,
     this.rule,
     this.parent,
-    stat this.defaultValue,
+    this.defaultValue,
   });
 
   final String id;

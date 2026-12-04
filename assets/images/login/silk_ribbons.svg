@@ -1,0 +1,28 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="396" height="850" viewBox="0 0 396 850" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Silk ribbons" filter="url(#filter0_f_0_14)">
+<g clip-path="url(#clip0_0_14)">
+<path id="Vector" d="M233 3C263 43 303 73 393 83V3H233Z" fill="#C9DDF6" fill-opacity="0.55"/>
+<path id="Vector_2" d="M303 3C323 63 353 113 393 143V3H303Z" fill="white" fill-opacity="0.6"/>
+<path id="Vector_3" d="M3 233C93 253 153 333 263 353C323 363 363 348 393 333V423C343 413 283 423 203 403C113 381 63 323 3 303V233Z" fill="#BCD5F4" fill-opacity="0.5"/>
+<path id="Vector_4" d="M3 258C103 283 163 348 273 368C333 378 368 363 393 353" stroke-width="3" stroke="white" stroke-opacity="0.9"/>
+<path id="Vector_5" d="M3 283C113 303 173 373 283 388C338 395 373 383 393 375" stroke-width="1.5" stroke="white" stroke-opacity="0.6"/>
+<path id="Vector_6" d="M3 303C113 323 178 393 293 405C343 410 375 401 393 395" stroke="#A9C8EF" stroke-opacity="0.6"/>
+<path id="Vector_7" d="M243 333C293 303 343 288 393 293V343C353 338 303 338 243 333Z" fill="white" fill-opacity="0.45"/>
+<path id="Vector_8" d="M3 763C73 733 143 763 203 803C243 829 273 843 293 847H3V763Z" fill="#C3DAF6" fill-opacity="0.55"/>
+<path id="Vector_9" d="M3 793C83 763 153 793 213 833" stroke-width="2" stroke="white" stroke-opacity="0.8"/>
+<path id="Vector_10" d="M393 703C333 743 293 793 273 847H393V703Z" fill="#BCD5F4" fill-opacity="0.6"/>
+<path id="Vector_11" d="M393 733C343 768 308 808 293 847" stroke-width="2" stroke="white" stroke-opacity="0.85"/>
+<path id="Vector_12" d="M393 763C353 793 328 818 318 847" stroke-width="1.2" stroke="white" stroke-opacity="0.5"/>
+</g>
+</g>
+<defs>
+<filter id="filter0_f_0_14" x="0" y="0" width="396" height="850" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape"/>
+<feGaussianBlur stdDeviation="1.5" result="effect1_foregroundBlur_0_14"/>
+</filter>
+<clipPath id="clip0_0_14">
+<rect width="390" height="844" fill="white" transform="translate(3 3)"/>
+</clipPath>
+</defs>
+</svg>

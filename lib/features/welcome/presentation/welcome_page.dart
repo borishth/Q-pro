@@ -1,81 +1,60 @@
-import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:q_pro/core/theme/app_theme.dart';
 
 import '../../../core/theme/app_colors.dart';
-
 import '../../home/presentation/dashboard_page.dart';
 
 // ---------------- WELCOME SCREEN ----------------
 
 /// Shown once right after a successful sign-in, before the dashboard: four
-/// swipeable cards about Q-Pro — what it is, what it does, how it works
-/// without signal, and the path from site to sign-off. Each card has its own
-/// background, and the colours blend as the user swipes. Next steps through
-/// the cards; Get started (or Skip) replaces this screen with the dashboard,
-/// so Back from the dashboard never lands here again.
+/// swipeable cards about Q-Pro — what it is, its technical intelligence,
+/// working without signal, and quality monitoring. Next steps through the
+/// cards; Get started (or Skip) replaces this screen with the dashboard, so
+/// Back from the dashboard never lands here again.
+///
+/// The look follows the Figma file "Q-Pro Mobile", frames "02 · Welcome
+/// 1/4 … 4/4": a blue-washed site photo, a frosted card per slide, white
+/// dots and a navy Next pill.
 ///
 /// Only the sign-in screen opens this. A user who is already signed in when
 /// the app starts should be sent straight to [DashboardPage].
 class WelcomePage extends StatefulWidget {
   const WelcomePage({super.key, required this.username});
 
-  /// Display name, passed through to the dashboard.
+  /// Display name, shown in the greeting and passed through to the dashboard.
   final String username;
 
   @override
   State<WelcomePage> createState() => _WelcomePageState();
 }
 
-// The welcome palette: a fixed brand look, the same in light and dark mode.
-const _ink = Color(0xFF353238); // near-black
-const _charcoal = Color(0xFF4B4945); // dark charcoal
-const _rust = Color(0xFF8F6659); // rust red
-const _taupe = Color(0xFFA79986); // taupe
-const _brown = Color(0xFF59443F); // dark brown
-const _mocha = Color(0xFF957E75); // mocha
-const _tan = Color(0xFFD2B495); // tan
-const _peach = Color(0xFFF2DFC8); // peach cream
-const _cream = Color(0xFFF8F0E5); // light cream
-const _card = Color(0xFFDCE0DE); // light grey: the text containers
+// The welcome palette, from the design: a fixed look, the same in light and
+// dark mode.
+const _navy = Color(0xFF0B1F3F); // welcome/blue/navy
+const _text = Color(0xFF1E2A45); // welcome/blue/text
+const _base = Color(0xFF1D4A86); // behind the photo
+const _shadowBlue = Color(0xFF3B6FB5); // soft shadows under tiles and chips
 
-// The photo behind all four cards, and how strongly each card's colours
-// cover it (0 = photo only, 1 = colour only). The bottom is darker so the
-// buttons and dots stay readable over the buildings.
 const _backgroundImage = 'assets/images/background.jpeg';
-const _tintTop = 0.55;
-const _tintBottom = 0.80;
+const _icons = 'assets/images/welcome';
 
-// Text sizes on the cards, one step up from the app's defaults so they read
-// easily on site. Change these to resize all four cards at once.
-const _titleSize = 26.0; // card title
-const _bodySize = 16.0; // card 1 paragraphs
-const _itemTitleSize = 17.0; // feature and step titles
-const _itemBodySize = 15.0; // feature and step descriptions
-const _chipSize = 15.0; // chips on card 1
+const _slideCount = 4;
 
-/// One card's colours: its background gradient and its accent.
-class _SlideTheme {
-  const _SlideTheme(this.top, this.bottom, this.accent);
-  final Color top;
-  final Color bottom;
-  final Color accent;
-}
-
-const _themes = [
-  _SlideTheme(_charcoal, _ink, _rust), // About
-  _SlideTheme(_rust, _brown, _brown), // What you can do
-  _SlideTheme(_mocha, _brown, _mocha), // Works anywhere
-  _SlideTheme(_ink, _rust, _rust), // From site to sign-off
-];
+/// The line under the card, for the slides that have one.
+const _taglines = <int, String>{
+  0: 'Where Quality Meets Intelligence.',
+  2: 'No connectivity. No interruption.',
+};
 
 class _WelcomePageState extends State<WelcomePage> {
   final _pages = PageController();
   int _index = 0;
 
-  static final _count = _themes.length;
-  bool get _isLast => _index == _count - 1;
+  bool get _isLast => _index == _slideCount - 1;
 
   @override
   void didChangeDependencies() {
@@ -106,20 +85,6 @@ class _WelcomePageState extends State<WelcomePage> {
 
   void _next() => _isLast ? _finish() : _goTo(_index + 1);
 
-  /// The background between two cards while swiping: each colour is blended
-  /// by how far the swipe has gone, so it changes with the finger.
-  _SlideTheme _themeAt(double page) {
-    final p = page.clamp(0, _count - 1).toDouble();
-    final a = _themes[p.floor()];
-    final b = _themes[math.min(p.floor() + 1, _count - 1)];
-    final t = p - p.floor();
-    return _SlideTheme(
-      Color.lerp(a.top, b.top, t)!,
-      Color.lerp(a.bottom, b.bottom, t)!,
-      Color.lerp(a.accent, b.accent, t)!,
-    );
-  }
-
   /// Where the swipe is now, in cards (1.5 = halfway from card 2 to 3).
   double _currentPage() => _pages.hasClients && _pages.position.haveDimensions
       ? (_pages.page ?? _index.toDouble())
@@ -127,141 +92,165 @@ class _WelcomePageState extends State<WelcomePage> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _pages,
-      builder: (context, child) {
-        final page = _pages.hasClients && _pages.position.haveDimensions
-            ? (_pages.page ?? _index.toDouble())
-            : _index.toDouble();
-        final theme = _themeAt(page);
-        // The site photo sits at the back; each card's colour gradient is
-        // laid over it partly see-through, so the photo shows through and
-        // the colours still blend as the user swipes.
-        return Scaffold(
-          backgroundColor: theme.bottom,
-          body: DecoratedBox(
-            decoration: const BoxDecoration(
-              image: DecorationImage(
-                image: AssetImage(_backgroundImage),
-                fit: BoxFit.cover,
-              ),
-            ),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    theme.top.withValues(alpha: _tintTop),
-                    theme.bottom.withValues(alpha: _tintBottom),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      // Dark icons on the light top of the page; light ones on the deep blue
+      // at the bottom.
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.dark,
+        statusBarBrightness: Brightness.light,
+        systemNavigationBarColor: Color(0xFF2E5E9C),
+        systemNavigationBarIconBrightness: Brightness.light,
+      ),
+      child: Scaffold(
+        backgroundColor: _base,
+        body: Stack(
+          children: [
+            const Positioned.fill(child: _Backdrop()),
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // The greeting belongs to the first card only: it fades
+                    // and folds away as the user swipes to the second, giving
+                    // the other cards the room. Skip stays until the end.
+                    AnimatedBuilder(
+                      animation: _pages,
+                      builder: (context, _) {
+                        final shown = 1 - _currentPage().clamp(0.0, 1.0);
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _TopBar(showSkip: !_isLast, onSkip: _finish),
+                            ClipRect(
+                              child: Align(
+                                alignment: Alignment.topLeft,
+                                heightFactor: shown,
+                                child: Opacity(
+                                  opacity: shown,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(top: 16),
+                                    child: _Greeting(username: widget.username),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Expanded(
+                      child: PageView.builder(
+                        controller: _pages,
+                        itemCount: _slideCount,
+                        // Cards swing out along the wheel, so they must not be
+                        // cut off at the edge.
+                        clipBehavior: Clip.none,
+                        onPageChanged: (i) => setState(() => _index = i),
+                        itemBuilder: (context, i) => AnimatedBuilder(
+                          animation: _pages,
+                          builder: (context, child) => _WheelTurn(
+                            offset: i - _currentPage(),
+                            child: child!,
+                          ),
+                          child: switch (i) {
+                            0 => const _AboutSlide(),
+                            1 => const _FeaturesSlide(),
+                            2 => const _OfflineSlide(),
+                            _ => const _MonitoringSlide(),
+                          },
+                        ),
+                      ),
+                    ),
+                    // The tagline of the slide in view, fading with the
+                    // swipe. Its line is always reserved so the cards don't
+                    // jump in height from slide to slide.
+                    AnimatedBuilder(
+                      animation: _pages,
+                      builder: (context, _) => _Tagline(page: _currentPage()),
+                    ),
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: _Dots(
+                        count: _slideCount,
+                        index: _index,
+                        onTap: _goTo,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _NextBar(
+                      index: _index,
+                      count: _slideCount,
+                      label: _isLast ? 'Get started' : 'Next',
+                      onPressed: _next,
+                    ),
                   ],
                 ),
               ),
-              child: child,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------- BACKGROUND ----------------
+
+/// The site photo washed in brand blue, under a light-to-deep gradient, as
+/// in the design: the photo's colour is replaced by blue (a "colour" blend),
+/// it is lightened the way the design's image adjustments lift it, and the
+/// gradient fades it to near-white at the top and deep blue at the bottom.
+class _Backdrop extends StatelessWidget {
+  const _Backdrop();
+
+  /// Approximates the design's image adjustments (exposure +0.15, shadows
+  /// and highlights +0.2, colour drained): brightness lifted and the darks
+  /// raised. Colour itself doesn't matter here: the blend below replaces it.
+  static const _lift = ColorFilter.matrix([
+    0.85, 0, 0, 0, 34, //
+    0, 0.85, 0, 0, 34, //
+    0, 0, 0.85, 0, 34, //
+    0, 0, 0, 1, 0, //
+  ]);
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          const ColoredBox(color: _base),
+          ColorFiltered(
+            colorFilter: const ColorFilter.mode(
+              Color(0xD93F7FD0), // rgba(63,127,208,0.85)
+              BlendMode.color,
+            ),
+            child: ColorFiltered(
+              colorFilter: _lift,
+              child: Image.asset(_backgroundImage, fit: BoxFit.cover),
             ),
           ),
-        );
-      },
-      child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.xl,
-            AppSpacing.lg,
-            AppSpacing.xl,
-            AppSpacing.xl,
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0xF5EEF6FF), // rgba(238,246,255,0.96)
+                  Color(0xC7D3E6FA), // rgba(211,230,250,0.78)
+                  Color(0x4086B4E6), // rgba(134,180,230,0.25)
+                  Color(0x731B57A3), // rgba(27,87,163,0.45)
+                ],
+                stops: [0.0, 0.40, 0.68, 1.0],
+              ),
+            ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // The logo, name and greeting belong to the first card only:
-              // they fade and fold away as the user swipes to the second,
-              // giving the other cards the room. Skip stays until the end.
-              AnimatedBuilder(
-                animation: _pages,
-                builder: (context, _) {
-                  final shown = 1 - _currentPage().clamp(0.0, 1.0);
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _TopBar(
-                        showSkip: !_isLast,
-                        onSkip: _finish,
-                        brandOpacity: shown,
-                      ),
-                      ClipRect(
-                        child: Align(
-                          alignment: Alignment.topLeft,
-                          heightFactor: shown,
-                          child: Opacity(
-                            opacity: shown,
-                            child: Padding(
-                              padding: const EdgeInsets.only(
-                                top: AppSpacing.lg,
-                              ),
-                              child: _Greeting(username: widget.username),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  );
-                },
-              ),
-              const SizedBox(height: AppSpacing.lg),
-              Expanded(
-                child: PageView.builder(
-                  controller: _pages,
-                  itemCount: _count,
-                  // Cards swing out along the wheel and pass over the dots
-                  // on the way, so they must not be cut off at the edge.
-                  clipBehavior: Clip.none,
-                  onPageChanged: (i) => setState(() => _index = i),
-                  itemBuilder: (context, i) => AnimatedBuilder(
-                    animation: _pages,
-                    builder: (context, child) {
-                      final page =
-                          _pages.hasClients && _pages.position.haveDimensions
-                          ? (_pages.page ?? _index.toDouble())
-                          : _index.toDouble();
-                      return _WheelTurn(offset: i - page, child: child!);
-                    },
-                    child: switch (i) {
-                      0 => _AboutSlide(accent: _themes[0].accent),
-                      1 => _FeaturesSlide(accent: _themes[1].accent),
-                      2 => _OfflineSlide(accent: _themes[2].accent),
-                      _ => _StepsSlide(accent: _themes[3].accent),
-                    },
-                  ),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.lg),
-              _Dots(count: _count, index: _index, onTap: _goTo),
-              const SizedBox(height: AppSpacing.lg),
-              AnimatedSwitcher(
-                duration: AppMotion.medium,
-                switchInCurve: Curves.easeOutCubic,
-                transitionBuilder: (child, animation) => FadeTransition(
-                  opacity: animation,
-                  child: ScaleTransition(
-                    scale: Tween(begin: 0.96, end: 1.0).animate(animation),
-                    child: child,
-                  ),
-                ),
-                child: _isLast
-                    ? _GetStartedButton(
-                        key: const ValueKey('get-started'),
-                        onPressed: _finish,
-                      )
-                    : _NextBar(
-                        key: const ValueKey('next'),
-                        index: _index,
-                        count: _count,
-                        onPressed: _next,
-                      ),
-              ),
-            ],
-          ),
-        ),
+        ],
       ),
     );
   }
@@ -322,49 +311,44 @@ class _WheelTurn extends StatelessWidget {
 // ---------------- HEADER ----------------
 
 class _TopBar extends StatelessWidget {
-  const _TopBar({
-    required this.showSkip,
-    required this.onSkip,
-    required this.brandOpacity,
-  });
+  const _TopBar({required this.showSkip, required this.onSkip});
 
   final bool showSkip;
   final VoidCallback onSkip;
 
-  /// 1 on the first card, fading to 0 on the way to the second.
-  final double brandOpacity;
-
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Opacity(
-          opacity: brandOpacity,
-          // The logo tile alone: the mark already reads as the brand, so
-          // the wordmark beside it only repeated it.
-          child: Container(
+    return SizedBox(
+      height: 44,
+      child: Row(
+        children: [
+          Container(
             width: 44,
             height: 44,
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(AppRadius.md),
+              borderRadius: BorderRadius.circular(12),
             ),
             clipBehavior: Clip.antiAlias,
-            // The trimmed logo, so it fills the tile instead of floating in
-            // logo.png's wide white margins.
             child: Image.asset('assets/images/app_icon.png', fit: BoxFit.cover),
           ),
-        ),
-        const Spacer(),
-        if (showSkip)
-          TextButton(
-            onPressed: onSkip,
-            style: TextButton.styleFrom(
-              foregroundColor: _cream.withValues(alpha: 0.85),
+          const Spacer(),
+          if (showSkip)
+            TextButton(
+              onPressed: onSkip,
+              style: TextButton.styleFrom(
+                foregroundColor: _navy,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text('Skip', style: _sora(13, FontWeight.w600, _navy)),
             ),
-            child: const Text('Skip'),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -381,20 +365,14 @@ class _Greeting extends StatelessWidget {
       children: [
         Text(
           'WELCOME,',
-          style: context.mono.labelLarge!.copyWith(
-            color: _peach.withValues(alpha: 0.8),
-            letterSpacing: 3,
-          ),
+          style: _mono(11, FontWeight.w600, _navy).copyWith(letterSpacing: 3),
         ),
         const SizedBox(height: 2),
         Text(
           username,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: context.text.headlineSmall!.copyWith(
-            color: Colors.white,
-            fontWeight: FontWeight.w800,
-          ),
+          style: _sora(22, FontWeight.w800, _navy),
         ),
       ],
     );
@@ -403,117 +381,73 @@ class _Greeting extends StatelessWidget {
 
 // ---------------- CARD ----------------
 
-/// The #DCE0DE container every card shares: icon tile, badge, title, then the
-/// card's own content. Fills the space down to the dots and scrolls on small
-/// phones rather than overflowing.
+/// The frosted card every slide shares: icon tile and badge, title, then the
+/// slide's own content. Sized to its content, and scrolling inside when a
+/// small phone can't fit it.
 class _Slide extends StatelessWidget {
   const _Slide({
     required this.icon,
     required this.badge,
     required this.title,
-    required this.accent,
     required this.child,
   });
 
-  final IconData icon;
+  /// SVG file name in [_icons], drawn 26 x 26 in the tile.
+  final String icon;
   final String badge;
   final String title;
-  final Color accent;
   final Widget child;
+
+  static const _radius = BorderRadius.all(Radius.circular(32));
 
   @override
   Widget build(BuildContext context) {
-    // Sized to its content (no empty grey area under short cards), and
-    // scrolling inside when a small phone can't fit it.
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 2),
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: Container(
-          decoration: BoxDecoration(
-            color: _card,
-            borderRadius: BorderRadius.circular(28),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.45)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.28),
-                blurRadius: 30,
-                offset: const Offset(0, 14),
+    return Align(
+      alignment: Alignment.topCenter,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: _radius,
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFF2A5C9E).withValues(alpha: 0.18),
+              blurRadius: 40,
+              offset: const Offset(0, 16),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: _radius,
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 5.5, sigmaY: 5.5),
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFFF2F8FF).withValues(alpha: 0.58),
+                borderRadius: _radius,
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.9),
+                  width: 1.5,
+                ),
               ),
-            ],
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(22),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      width: 52,
-                      height: 52,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(16),
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [
-                            Color.lerp(accent, Colors.white, 0.15)!,
-                            accent,
-                          ],
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: accent.withValues(alpha: 0.35),
-                            blurRadius: 14,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                      child: Icon(icon, color: Colors.white, size: 26),
+                    _SlideHeader(icon: icon, badge: badge),
+                    const SizedBox(height: 14),
+                    Text(
+                      title,
+                      style: _sora(
+                        23,
+                        FontWeight.w800,
+                        _navy,
+                      ).copyWith(height: 1.18),
                     ),
-                    const SizedBox(width: AppSpacing.md),
-                    Flexible(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: _cream,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: _tan.withValues(alpha: 0.6),
-                          ),
-                        ),
-                        child: Text(
-                          badge,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.mono.labelLarge!.copyWith(
-                            color: _brown,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 1.2,
-                          ),
-                        ),
-                      ),
-                    ),
+                    const SizedBox(height: 10),
+                    child,
                   ],
                 ),
-                const SizedBox(height: 20),
-                Text(
-                  title,
-                  style: context.text.headlineSmall!.copyWith(
-                    color: _ink,
-                    fontSize: _titleSize,
-                    fontWeight: FontWeight.w800,
-                    height: 1.15,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                child,
-              ],
+              ),
             ),
           ),
         ),
@@ -522,73 +456,137 @@ class _Slide extends StatelessWidget {
   }
 }
 
-TextStyle _body(BuildContext context) => context.text.bodyLarge!.copyWith(
-  color: _charcoal,
-  fontSize: _bodySize,
-  height: 1.5,
-);
+class _SlideHeader extends StatelessWidget {
+  const _SlideHeader({required this.icon, required this.badge});
+
+  final String icon;
+  final String badge;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Container(
+          width: 52,
+          height: 52,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.8)),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFFD9EAFB), Color(0xFF9EC4EE)],
+              stops: [0.0, 0.714],
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: _shadowBlue.withValues(alpha: 0.22),
+                blurRadius: 18,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: _svg(icon, 26),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.62),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.9)),
+              boxShadow: [
+                BoxShadow(
+                  color: _shadowBlue.withValues(alpha: 0.12),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Text(
+              badge,
+              style: _mono(
+                10.5,
+                FontWeight.w700,
+                _navy,
+              ).copyWith(letterSpacing: 0.63, height: 1.25),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// A slide's opening paragraph.
+class _Intro extends StatelessWidget {
+  const _Intro(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      text,
+      style: _sora(13, FontWeight.w400, _text).copyWith(height: 1.42),
+    );
+  }
+}
 
 // ---------------- CARD 1: ABOUT ----------------
 
 class _AboutSlide extends StatelessWidget {
-  const _AboutSlide({required this.accent});
-
-  final Color accent;
+  const _AboutSlide();
 
   @override
   Widget build(BuildContext context) {
-    final body = _body(context);
-    final strong = body.copyWith(color: _ink, fontWeight: FontWeight.w700);
-    return _Slide(
-      icon: Icons.verified_rounded,
-      badge: 'QC PLATFORM',
-      title: 'About Q-Pro',
-      accent: accent,
+    return const _Slide(
+      icon: 'qp-verified',
+      badge: 'INTELLIGENT QUALITY MANAGEMENT',
+      title: 'Quality Management.\nReimagined.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text.rich(
-            TextSpan(
-              style: body,
-              children: [
-                TextSpan(text: 'Q-Pro', style: strong),
-                const TextSpan(text: ' turns '),
-                TextSpan(text: 'site inspections', style: strong),
-                const TextSpan(text: ' and '),
-                TextSpan(text: 'quality checks', style: strong),
-                const TextSpan(
-                  text: ' on construction projects into simple digital forms.',
-                ),
-              ],
-            ),
+          _Intro(
+            'Q-Pro integrates construction quality inspection, monitoring, '
+            'technical knowledge and AI-assisted guidance within a unified '
+            'digital platform.',
           ),
-          const SizedBox(height: 12),
-          Text.rich(
-            TextSpan(
-              style: body,
-              children: [
-                const TextSpan(
-                  text:
-                      'Inspectors, engineers and managers work from one app, '
-                      'and every result is ',
-                ),
-                TextSpan(
-                  text: 'on record',
-                  style: strong.copyWith(color: accent),
-                ),
-                const TextSpan(text: '.'),
-              ],
-            ),
-          ),
-          const SizedBox(height: 18),
-          const Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _Chip('Works offline'),
-              _Chip('Photo proof'),
-              _Chip('Approvals'),
-              _Chip('Live analytics'),
+              Expanded(
+                child: _IconChip(
+                  icon: 'qp-clipboard-check',
+                  label: 'Smart Inspections',
+                ),
+              ),
+              SizedBox(width: 10),
+              Expanded(
+                child: _IconChip(icon: 'chip-ai', label: 'AI Assistance'),
+              ),
+            ],
+          ),
+          SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _IconChip(
+                  icon: 'chip-knowledge',
+                  label: 'Knowledge Base',
+                ),
+              ),
+              SizedBox(width: 10),
+              Expanded(
+                child: _IconChip(
+                  icon: 'chip-monitoring',
+                  label: 'Quality Monitoring',
+                ),
+              ),
             ],
           ),
         ],
@@ -597,101 +595,190 @@ class _AboutSlide extends StatelessWidget {
   }
 }
 
-// ---------------- CARD 2: WHAT YOU CAN DO ----------------
+class _IconChip extends StatelessWidget {
+  const _IconChip({required this.icon, required this.label});
 
-class _FeaturesSlide extends StatelessWidget {
-  const _FeaturesSlide({required this.accent});
-
-  final Color accent;
-
-  static const _features = [
-    (
-      Icons.checklist_rounded,
-      'Sectioned checklists',
-      'Forms split into sections A, B, C… with required fields marked.',
-    ),
-    (
-      Icons.photo_camera_outlined,
-      'Photo evidence',
-      'Up to 5 location-stamped photos per question, plus signatures.',
-    ),
-    (
-      Icons.fact_check_outlined,
-      'Approval workflow',
-      'Approvers rate the work, approve it or send it back for rework.',
-    ),
-    (
-      Icons.insights_rounded,
-      'Live analytics',
-      'See every form as Available, In Progress or Approval.',
-    ),
-    (
-      Icons.notifications_none_rounded,
-      'Alerts & inbox',
-      'Know the moment something needs your action.',
-    ),
-  ];
+  final String icon;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
-    return _Slide(
-      icon: Icons.task_alt_rounded,
-      badge: 'WHAT YOU CAN DO',
-      title: 'Inspect, document, approve',
-      accent: accent,
-      child: Column(
+    return Container(
+      constraints: const BoxConstraints(minHeight: 46),
+      padding: const EdgeInsets.fromLTRB(12, 11, 10, 11),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.95)),
+        boxShadow: [
+          BoxShadow(
+            color: _shadowBlue.withValues(alpha: 0.1),
+            blurRadius: 5,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
         children: [
-          for (final f in _features)
-            _FeatureRow(icon: f.$1, title: f.$2, body: f.$3, accent: accent),
+          _svg(icon, 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              style: _sora(12.5, FontWeight.w600, _navy).copyWith(height: 1.2),
+            ),
+          ),
         ],
       ),
     );
   }
 }
 
-// ---------------- CARD 3: WORKS ANYWHERE ----------------
+// ---------------- CARD 2: TECHNICAL INTELLIGENCE ----------------
 
-class _OfflineSlide extends StatelessWidget {
-  const _OfflineSlide({required this.accent});
-
-  final Color accent;
-
-  static const _points = [
-    (
-      Icons.cloud_off_rounded,
-      'Fill forms offline',
-      'Forms open and save even with no signal on site.',
-    ),
-    (
-      Icons.save_outlined,
-      'Pick up where you left',
-      'A half-filled form stays on your phone as a draft.',
-    ),
-    (
-      Icons.sync_rounded,
-      'Syncs by itself',
-      'Photos and submissions send themselves once you are back online.',
-    ),
-    (
-      Icons.info_outline_rounded,
-      'Always know the status',
-      'Drafts shows what is waiting, and why if anything failed.',
-    ),
-  ];
+class _FeaturesSlide extends StatelessWidget {
+  const _FeaturesSlide();
 
   @override
   Widget build(BuildContext context) {
-    return _Slide(
-      icon: Icons.signal_wifi_off_rounded,
-      badge: 'WORKS ANYWHERE',
-      title: 'No signal? No problem',
-      accent: accent,
-      child: Column(
-        children: [
-          for (final p in _points)
-            _FeatureRow(icon: p.$1, title: p.$2, body: p.$3, accent: accent),
+    return const _Slide(
+      icon: 'qp-ai-chip',
+      badge: 'AI-POWERED TECHNICAL INTELLIGENCE',
+      title: 'Knowledge Meets\nIntelligence.',
+      child: _FeatureList(
+        intro:
+            'Access relevant technical standards and specifications through '
+            'an integrated knowledge base. AI-assisted guidance supports '
+            'standards-based inspections and informed assessments.',
+        rows: [
+          (
+            'qp-book',
+            'Standards-Based Guidance',
+            'Refer to applicable quality requirements.',
+          ),
+          (
+            'qp-sparkle',
+            'AI-Assisted Assessments',
+            'Support informed inspection decisions.',
+          ),
+          (
+            'qp-layers',
+            'Technical References',
+            'Access relevant technical knowledge.',
+          ),
+          (
+            'qp-clipboard-check-20',
+            'Intelligent Checklists',
+            'Conduct structured quality assessments.',
+          ),
         ],
       ),
+    );
+  }
+}
+
+// ---------------- CARD 3: OFFLINE ----------------
+
+class _OfflineSlide extends StatelessWidget {
+  const _OfflineSlide();
+
+  @override
+  Widget build(BuildContext context) {
+    return const _Slide(
+      icon: 'qp-wifi-off',
+      badge: 'UNINTERRUPTED FIELD OPERATIONS',
+      title: 'Inspect Anywhere.\nNo Internet Required.',
+      child: _FeatureList(
+        intro:
+            'Conduct construction quality inspections on site without an '
+            'active internet connection.',
+        rows: [
+          (
+            'qp-clipboard-check-20',
+            'Offline Inspections',
+            'Complete quality inspections without internet connectivity.',
+          ),
+          (
+            'qp-camera',
+            'Digital Documentation',
+            'Record observations, photographs and signatures offline.',
+          ),
+          (
+            'qp-database',
+            'Local Data Storage',
+            'Save records and resume incomplete assessments.',
+          ),
+          (
+            'qp-sync',
+            'Automatic Synchronisation',
+            'Synchronise inspection data upon reconnection.',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------- CARD 4: QUALITY MONITORING ----------------
+
+class _MonitoringSlide extends StatelessWidget {
+  const _MonitoringSlide();
+
+  @override
+  Widget build(BuildContext context) {
+    return const _Slide(
+      icon: 'qp-bar-chart',
+      badge: 'INTEGRATED QUALITY MONITORING',
+      title: 'Complete Visibility.\nBetter Decisions.',
+      child: _FeatureList(
+        intro:
+            'Monitor inspection progress, review quality performance, manage '
+            'approval workflows and track corrective actions through a '
+            'centralised platform.',
+        rows: [
+          (
+            'qp-line-chart',
+            'Live Analytics',
+            'Track inspection progress and submission status.',
+          ),
+          (
+            'qp-shield-check',
+            'Quality Assessment',
+            'Review documented inspection findings.',
+          ),
+          (
+            'qp-approval',
+            'Approval Management',
+            'Manage reviews and corrective actions.',
+          ),
+          (
+            'qp-layers',
+            'Traceable Records',
+            'Maintain an accountable inspection history.',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A paragraph, then rows of (icon, title, description).
+class _FeatureList extends StatelessWidget {
+  const _FeatureList({required this.intro, required this.rows});
+
+  final String intro;
+  final List<(String, String, String)> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _Intro(intro),
+        const SizedBox(height: 12),
+        for (final (icon, title, body) in rows)
+          _FeatureRow(icon: icon, title: title, body: body),
+      ],
     );
   }
 }
@@ -701,13 +788,11 @@ class _FeatureRow extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.body,
-    required this.accent,
   });
 
-  final IconData icon;
+  final String icon;
   final String title;
   final String body;
-  final Color accent;
 
   @override
   Widget build(BuildContext context) {
@@ -717,13 +802,22 @@ class _FeatureRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            width: 38,
-            height: 38,
+            width: 36,
+            height: 36,
+            alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.6),
+              color: Colors.white.withValues(alpha: 0.55),
               borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.95)),
+              boxShadow: [
+                BoxShadow(
+                  color: _shadowBlue.withValues(alpha: 0.12),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
             ),
-            child: Icon(icon, size: 20, color: accent),
+            child: _svg(icon, 20),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -732,20 +826,20 @@ class _FeatureRow extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: context.text.titleSmall!.copyWith(
-                    color: _ink,
-                    fontSize: _itemTitleSize,
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: _sora(
+                    14.5,
+                    FontWeight.w700,
+                    _navy,
+                  ).copyWith(height: 1.25),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   body,
-                  style: context.text.bodyMedium!.copyWith(
-                    color: _charcoal,
-                    fontSize: _itemBodySize,
-                    height: 1.4,
-                  ),
+                  style: _sora(
+                    12.5,
+                    FontWeight.w400,
+                    _text,
+                  ).copyWith(height: 1.3),
                 ),
               ],
             ),
@@ -756,156 +850,48 @@ class _FeatureRow extends StatelessWidget {
   }
 }
 
-// ---------------- CARD 4: FROM SITE TO SIGN-OFF ----------------
+// ---------------- TAGLINE, DOTS & BUTTON ----------------
 
-class _StepsSlide extends StatelessWidget {
-  const _StepsSlide({required this.accent});
+class _Tagline extends StatelessWidget {
+  const _Tagline({required this.page});
 
-  final Color accent;
-
-  static const _steps = [
-    ('Open a project', 'Pick the project and the folder you are inspecting.'),
-    ('Fill the checklist', 'Answer each section, add photos and sign off.'),
-    ('Submit for approval', 'It goes straight to the right approver.'),
-    (
-      'Track the result',
-      'Follow it under Approval and get an alert on the decision.',
-    ),
-  ];
+  /// The swipe position, in cards.
+  final double page;
 
   @override
   Widget build(BuildContext context) {
-    return _Slide(
-      icon: Icons.route_rounded,
-      badge: 'HOW IT WORKS',
-      title: 'From site to sign-off',
-      accent: accent,
-      child: Column(
-        children: [
-          for (var i = 0; i < _steps.length; i++)
-            _StepRow(
-              number: i + 1,
-              title: _steps[i].$1,
-              body: _steps[i].$2,
-              accent: accent,
-              isLast: i == _steps.length - 1,
-            ),
-        ],
-      ),
-    );
-  }
-}
+    final nearest = page.round().clamp(0, _slideCount - 1);
+    final text = _taglines[nearest];
+    // Full strength on its own slide, gone halfway to the next.
+    final opacity = (1 - (page - nearest).abs() * 2).clamp(0.0, 1.0);
 
-class _StepRow extends StatelessWidget {
-  const _StepRow({
-    required this.number,
-    required this.title,
-    required this.body,
-    required this.accent,
-    required this.isLast,
-  });
-
-  final int number;
-  final String title;
-  final String body;
-  final Color accent;
-  final bool isLast;
-
-  @override
-  Widget build(BuildContext context) {
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Column(
-            children: [
-              Container(
-                width: 32,
-                height: 32,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: accent,
-                  shape: BoxShape.circle,
-                ),
+    return SizedBox(
+      height: 24,
+      child: text == null
+          ? null
+          : Opacity(
+              opacity: opacity,
+              child: Center(
                 child: Text(
-                  '$number',
-                  style: context.mono.labelLarge!.copyWith(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
+                  text,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: _sora(15, FontWeight.w600, Colors.white).copyWith(
+                    shadows: [
+                      Shadow(
+                        color: const Color(0xFF0B2A5E).withValues(alpha: 0.35),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
                   ),
                 ),
-              ),
-              if (!isLast)
-                Expanded(
-                  child: Container(
-                    width: 2,
-                    margin: const EdgeInsets.symmetric(vertical: 4),
-                    color: _taupe.withValues(alpha: 0.7),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Padding(
-              padding: EdgeInsets.only(top: 4, bottom: isLast ? 0 : 18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: context.text.titleSmall!.copyWith(
-                      color: _ink,
-                      fontSize: _itemTitleSize,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    body,
-                    style: context.text.bodyMedium!.copyWith(
-                      color: _charcoal,
-                      fontSize: _itemBodySize,
-                      height: 1.4,
-                    ),
-                  ),
-                ],
               ),
             ),
-          ),
-        ],
-      ),
     );
   }
 }
-
-class _Chip extends StatelessWidget {
-  const _Chip(this.label);
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      decoration: BoxDecoration(
-        color: _cream,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: _tan.withValues(alpha: 0.6)),
-      ),
-      child: Text(
-        label,
-        style: context.text.bodyMedium!.copyWith(
-          color: _brown,
-          fontSize: _chipSize,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------- DOTS & BUTTONS ----------------
 
 class _Dots extends StatelessWidget {
   const _Dots({required this.count, required this.index, required this.onTap});
@@ -917,6 +903,7 @@ class _Dots extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         for (var i = 0; i < count; i++)
           GestureDetector(
@@ -935,8 +922,8 @@ class _Dots extends StatelessWidget {
                   height: 8,
                   decoration: BoxDecoration(
                     color: i == index
-                        ? _peach
-                        : Colors.white.withValues(alpha: 0.3),
+                        ? Colors.white
+                        : Colors.white.withValues(alpha: 0.45),
                     borderRadius: BorderRadius.circular(999),
                   ),
                 ),
@@ -948,19 +935,22 @@ class _Dots extends StatelessWidget {
   }
 }
 
-/// Cards before the last: "02 / 04" on the left, and a peach Next pill with
-/// its arrow in a dark-brown badge.
+/// "02 / 04" on the left and the navy Next pill on the right. On the last
+/// card the pill reads "Get started" and leads into the app.
 class _NextBar extends StatelessWidget {
   const _NextBar({
-    super.key,
     required this.index,
     required this.count,
+    required this.label,
     required this.onPressed,
   });
 
   final int index;
   final int count;
+  final String label;
   final VoidCallback onPressed;
+
+  static const _pill = StadiumBorder();
 
   @override
   Widget build(BuildContext context) {
@@ -971,61 +961,77 @@ class _NextBar extends StatelessWidget {
         children: [
           Text(
             '${two(index + 1)} / ${two(count)}',
-            style: context.mono.titleMedium!.copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.w700,
-            ),
+            style: _mono(18, FontWeight.w700, Colors.white),
           ),
           const Spacer(),
           Semantics(
             button: true,
-            label: 'Next',
+            label: label,
             excludeSemantics: true,
-            child: Material(
-              color: _peach,
-              elevation: 0,
-              shape: const StadiumBorder(),
-              shadowColor: _peach,
-              child: InkWell(
-                onTap: onPressed,
-                customBorder: const StadiumBorder(),
-                child: Container(
-                  height: 60,
-                  padding: const EdgeInsets.only(left: 26, right: 6),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(999),
-                    boxShadow: [
-                      BoxShadow(
-                        color: _peach.withValues(alpha: 0.25),
-                        blurRadius: 18,
-                        offset: const Offset(0, 6),
-                      ),
-                    ],
+            child: Container(
+              height: 60,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(999),
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF0C3470), Color(0xFF1D5BA8)],
+                ),
+                border: Border.all(
+                  color: const Color(0xFF8DB8EA).withValues(alpha: 0.7),
+                  width: 1.5,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF0B2A5E).withValues(alpha: 0.35),
+                    blurRadius: 24,
+                    offset: const Offset(0, 10),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'Next',
-                        style: context.text.titleMedium!.copyWith(
-                          color: _brown,
-                          fontWeight: FontWeight.w800,
+                ],
+              ),
+              // The design's soft inner highlight along the top edge.
+              foregroundDecoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(999),
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    const Color(0xFF9CC6F5).withValues(alpha: 0.55),
+                    const Color(0xFF9CC6F5).withValues(alpha: 0),
+                  ],
+                  stops: const [0.0, 0.08],
+                ),
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                shape: _pill,
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onPressed,
+                  customBorder: _pill,
+                  splashColor: Colors.white.withValues(alpha: 0.12),
+                  highlightColor: Colors.white.withValues(alpha: 0.06),
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 26, right: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        AnimatedSwitcher(
+                          duration: AppMotion.medium,
+                          child: Text(
+                            label,
+                            key: ValueKey(label),
+                            style: _sora(18, FontWeight.w800, Colors.white),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 14),
-                      Container(
-                        width: 48,
-                        height: 48,
-                        decoration: const BoxDecoration(
-                          color: _brown,
-                          shape: BoxShape.circle,
+                        const SizedBox(width: 14),
+                        SizedBox(
+                          width: 48,
+                          height: 48,
+                          child: Center(
+                            child: _svg('arrow-forward-rounded', 24),
+                          ),
                         ),
-                        child: const Icon(
-                          Icons.arrow_forward_rounded,
-                          color: _peach,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1037,70 +1043,21 @@ class _NextBar extends StatelessWidget {
   }
 }
 
-/// The last card's button: full width, a warm rust-to-tan gradient, and a
-/// forward arrow in a soft badge — it leads on into the app, so it points
-/// the same way as Next while the gradient and full width mark it as the
-/// end of the tour.
-class _GetStartedButton extends StatelessWidget {
-  const _GetStartedButton({super.key, required this.onPressed});
+// ---------------- HELPERS ----------------
 
-  final VoidCallback onPressed;
+Widget _svg(String name, double size) =>
+    SvgPicture.asset('$_icons/$name.svg', width: size, height: size);
 
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: 'Get started',
-      excludeSemantics: true,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(20),
-          gradient: const LinearGradient(colors: [_rust, _tan]),
-          boxShadow: [
-            BoxShadow(
-              color: _rust.withValues(alpha: 0.45),
-              blurRadius: 22,
-              offset: const Offset(0, 10),
-            ),
-          ],
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: onPressed,
-            borderRadius: BorderRadius.circular(20),
-            child: SizedBox(
-              height: 60,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    'Get started',
-                    style: context.text.titleMedium!.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.22),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.arrow_forward_rounded,
-                      color: Colors.white,
-                      size: 20,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
+TextStyle _sora(double size, FontWeight weight, Color color) => TextStyle(
+  fontFamily: AppTheme.fontSans, // Sora
+  fontSize: size,
+  fontWeight: weight,
+  color: color,
+);
+
+TextStyle _mono(double size, FontWeight weight, Color color) => TextStyle(
+  fontFamily: 'IBMPlexMono',
+  fontSize: size,
+  fontWeight: weight,
+  color: color,
+);
